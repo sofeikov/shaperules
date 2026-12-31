@@ -202,7 +202,7 @@ An `Edit` is data: a `kind`, the `operand` it edits (None for `"exchange"`), and
 
 ## What it costs
 
-A search tries the call once for each way of editing it: a few dozen ways for two operands of up to three axes, and some hundreds for two of four axes, because an axis can be moved to more places. Most of them put two sizes at one place that need not fit, and a check of a few microseconds turns those away before the rule is asked. So the first take a fraction of a millisecond, and two `matmul` operands of four axes about 1.5 ms. [Performance](../internals/performance.md#repairs) has the timings. The search runs only when it is asked. A strict client that raises on `Refused` never needs it.
+A search tries the call once for each way of editing it: a few dozen ways for two operands of up to three axes, and some hundreds for two of four axes, because an axis can be moved to more places. Most of them put two sizes at one place that need not fit, and a look at a few sizes that the facts allow turns those away before the rule is asked. So the first take a fraction of a millisecond, and two `matmul` operands of four axes about 1 ms. [Performance](../internals/performance.md#repairs) has the timings. The search runs only when it is asked. A strict client that raises on `Refused` never needs it.
 
 `repairs` answers for one call. Following a mistake through a chain of calls is the client's job.
 

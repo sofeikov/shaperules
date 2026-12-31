@@ -16,16 +16,16 @@ with the stated shape, for every assignment of the names.
 """
 from __future__ import annotations
 
+import functools
 import itertools
-from collections import Counter
+import operator
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from . import forms
+from . import _rows
 from ._context import LIBRARY
 from ._gate import MAX_AXES, gated
-from ._libraries.records import EmptyOperand
 from ._read import _AxisInt
 from .dims import AnyDim, Dim, Run, Shape, ShapeLike, as_shape, equal, names, run_at, run_names
 from .elementwise import broadcast, matmul
@@ -48,7 +48,7 @@ DROP_AXIS = "drop-axis"
 EXCHANGE = "exchange"
 
 _MAX_CANDIDATES_EXAMINED = 50_000
-"""The most edited candidate calls `repairs` examines before stopping."""
+"""The most edited calls `repairs` examines before stopping, those that a point of `_rows` breaks among them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,9 +155,10 @@ def repairs(
     has no more axes of size 1 than an operand had. Past that the order
     is the order of the search, which is not a fact about the call.
 
-    The search asks the rule a few dozen questions for two operands of up
-    to three axes, and some hundreds for two of four axes or for three
-    operands. It runs only when asked.
+    The search asks the rule only about the edited calls that work at a
+    few sizes the facts allow, a few dozen questions for operands of up to
+    four axes. It looks at 50,000 edited calls at most, those with the
+    fewest edits first. It runs only when asked.
 
     Args:
         rule: The rule of the call: `broadcast`, `matmul`, `concatenate`
@@ -207,11 +208,8 @@ def repairs(
     same = _one_spelling(facts)
     wanted = None if expect is None else same(as_shape(expect))
 
-    bound = _bound_names(facts)
-
+    @functools.cache
     def ask(shapes: tuple[Shape, ...]) -> Shape | None:
-        if _never_known(name, shapes, bound, axis):
-            return None
         if name is Rule.BROADCAST:
             answer = broadcast(*shapes, facts=facts)
         elif name is Rule.MATMUL:
@@ -223,6 +221,12 @@ def repairs(
             answer = stack(shapes, axis, facts=facts)
         return answer.value if isinstance(answer, Known) else None
 
+    try:
+        at: int | None = None if axis is None else operator.index(axis)
+    except TypeError:
+        # The rule refuses such an axis or raises, and no edit of an operand mends it.
+        ask(original)
+        return ()
     if name is Rule.CONCATENATE and axis is None:
         # Every edit preserves element counts under `facts`, so if flattening already succeeds, no edit is new.
         direct = ask(original)
@@ -232,228 +236,47 @@ def repairs(
                 return (Repair((), original, direct),)
             return ()
 
-    options = [_edits(i, s, facts) for i, s in enumerate(original)]
-    plans = _plans(name, original, bound, axis)
-    asked: dict[tuple[Shape, ...], Shape | None] = {}
+    points = _rows.Points(original, facts)
+
+    def column_known(stretches: bool, column: tuple[Dim, ...]) -> bool:
+        each = [(size,) for size in column]
+        return isinstance(broadcast(*each, facts=facts) if stretches else stack(each, facts=facts), Known)
+
+    proven_column = _rows.proven_columns(column_known)
+    seen: set[tuple[Shape, ...]] = set()
+    given: dict[tuple[Shape, ...], Shape] = {}
     proven: dict[frozenset[Edit], Shape] = {}
     found: list[Repair] = []
-    for edits, shapes in itertools.islice(
-        _candidates(original, options, exchange=name is Rule.MATMUL, plans=plans), _MAX_CANDIDATES_EXAMINED
-    ):
-        first = shapes not in asked
-        if first:
-            asked[shapes] = ask(shapes)
-        result = asked[shapes]
-        if result is None:
-            continue
-        gives = proven[frozenset(edits)] = same(result)
+    for edits, shapes in _candidates(name, original, at, points, facts):
+        equals = shapes
+        if not points.apart:
+            # The few sizes that no point tells apart meet in few ways, and many calls hold each of these.
+            if not all(itertools.starmap(proven_column, _rows.columns(name, shapes, at))):
+                continue
+            # Calls that the facts make equal give one shape: the rule is asked again only for how this one writes it.
+            equals = tuple(map(same, shapes))
+        first = shapes not in seen
+        seen.add(shapes)
+        if equals not in given:
+            result = ask(shapes)
+            if result is None:
+                continue
+            given[equals] = same(result)
+        gives = proven[frozenset(edits)] = given[equals]
         if not first or (wanted is not None and not _matches(gives, wanted, facts, open_run=False)):
             continue
         # An edit that is not needed: fewer of these edits give the same result.
         fewer = (frozenset(part) for n in range(len(edits)) for part in itertools.combinations(edits, n))
         if any(proven.get(part) == gives for part in fewer):
             continue
-        found.append(Repair(edits, shapes, result))
+        result = ask(shapes)
+        if result is not None:
+            found.append(Repair(edits, shapes, result))
     # Operands the facts make equal are given once, by the first of the repairs that leave them so.
     once: dict[tuple[Shape, ...], Repair] = {}
     for repair in sorted(found, key=lambda r: _order(r, original)):
         once.setdefault(tuple(map(same, repair.operands)), repair)
     return tuple(once.values())
-
-
-def _bound_names(facts: Facts | None) -> frozenset[str]:
-    """The names the facts may upper-bound or equate: those `_never_known` cannot read as unbounded."""
-    if facts is None:
-        return frozenset()
-    found: set[str] = set()
-    for who, relation, bound in facts._stated:
-        # Lower bounds (`>=`), exclusions (`!=`), divisibility (`%`) and run ranks leave a name
-        # infinitely many distinct values above 1 and every other size, so it still clashes freely.
-        if relation in ("<=", "=="):
-            found.add(who)
-            found.update(forms.names(bound))
-    return frozenset(found)
-
-
-def _is_free(size: object, bound: frozenset[str]) -> bool:
-    """Whether `size` is a literal int or a name that `facts` leave unbounded above and unrelated by equality."""
-    if type(size) is int:
-        return True
-    name = forms.as_name(size)
-    return name is not None and name not in bound
-
-
-def _maybe_dropped_1d(shape: Shape, bound: frozenset[str]) -> bool:
-    """Whether a library that drops `(0,)` operands might drop `shape` unconditionally."""
-    return len(shape) == 1 and ((type(shape[0]) is int and shape[0] == 0) or not _is_free(shape[0], bound))
-
-
-def _never_known(
-    rule: Rule, shapes: tuple[Shape, ...], bound: frozenset[str], axis: _AxisInt | None = 0
-) -> bool:
-    """Whether the rule surely does not answer `Known` for these operands: a check far cheaper than the rule.
-
-    Most of the calls a search tries put two sizes at one place that need
-    not fit: two integers that differ, or an integer and a name, or two
-    names, each of which can be any size. The rule cannot prove such a
-    call, and is not asked. A name the facts upper-bound or equate may be
-    bound to another or to 1, so it is left to the rule, as is every
-    formula and `ANY`. False when the check cannot tell.
-    """
-    if not shapes or any(run_at(s) is not None for s in shapes):
-        return False
-
-    def clash(column: Sequence[object], one_fits: bool) -> bool:
-        # Two different sizes, each of which can be any size: some assignment does not fit.
-        seen = [d for d in dict.fromkeys(column) if _is_free(d, bound) and not (one_fits and d == 1)]
-        return len(seen) > 1
-
-    def stretched(operands: Sequence[Shape]) -> bool:
-        rank = max((len(s) for s in operands), default=0)
-        return any(
-            clash([s[len(s) - back] for s in operands if len(s) >= back], one_fits=True) for back in range(1, rank + 1)
-        )
-
-    if rule is Rule.BROADCAST:
-        return stretched(shapes)
-    if rule is Rule.MATMUL:
-        left, right = shapes
-        if not left or not right:
-            return False
-        rows = (1, *left) if len(left) == 1 else left
-        columns = (*right, 1) if len(right) == 1 else right
-        return clash([rows[-1], columns[-2]], one_fits=False) or stretched([rows[:-2], columns[:-2]])
-    if type(axis) is not int:
-        return False
-    if rule is Rule.STACK:
-        rank = len(shapes[0])
-        if any(len(s) != rank for s in shapes) or not -rank - 1 <= axis <= rank:
-            return True
-        return any(clash([s[i] for s in shapes], one_fits=False) for i in range(rank))
-    active: Sequence[Shape] = shapes
-    if LIBRARY.get().joins.empty_1d_operand is EmptyOperand.DROPPED:
-        active = [s for s in shapes if not _maybe_dropped_1d(s, bound)]
-        if not active:
-            return False
-    rank = len(active[0])
-    if rank == 0 or any(len(s) != rank for s in active) or not -rank <= axis < rank:
-        return True
-    fixed = axis if axis >= 0 else axis + rank
-    return any(clash([s[i] for s in active], one_fits=False) for i in range(rank) if i != fixed)
-
-
-_Plan = tuple[frozenset[int], Callable[[Shape], bool]]
-"""Operands that must be edited, and a filter each edited shape must satisfy, for one viable target layout."""
-
-
-def _plans(
-    rule: Rule, original: tuple[Shape, ...], bound: frozenset[str], axis: _AxisInt | None
-) -> list[_Plan] | None:
-    """Viable `(must_edit, fits)` plans for at most two edits, or None when no pruning applies.
-
-    With 3 or more operands and at most 2 edited, any free size appearing at an
-    axis in 3 or more operands remains on at least one untouched operand, so no
-    edit can clash with it and every original operand that clashes must be
-    edited. Returns an empty list when no 2-edit combination can survive.
-    """
-    if rule is Rule.MATMUL or len(original) < 3 or any(run_at(s) is not None for s in original):
-        return None
-    if rule is Rule.BROADCAST:
-        max_rank = max((len(s) for s in original), default=0)
-        forced_back: dict[int, object] = {}
-        for back in range(1, max_rank + 1):
-            counts = Counter(
-                d for s in original if len(s) >= back and _is_free(d := s[-back], bound) and d != 1
-            )
-            if not counts:
-                continue
-            top_val, top_count = counts.most_common(1)[0]
-            if sum(counts.values()) - top_count > 2:
-                return []
-            if top_count >= 3:
-                forced_back[back] = top_val
-        must_edit = frozenset(
-            i
-            for i, s in enumerate(original)
-            if any(
-                len(s) >= back and _is_free(s[-back], bound) and s[-back] != 1 and s[-back] != val
-                for back, val in forced_back.items()
-            )
-        )
-        if len(must_edit) > 2:
-            return []
-        if not forced_back:
-            return None
-        forced_items = tuple(forced_back.items())
-
-        def fits_bcast(shape: Shape, items: tuple[tuple[int, object], ...] = forced_items) -> bool:
-            return all(
-                len(shape) < back or not (_is_free(shape[-back], bound) and shape[-back] != 1 and shape[-back] != val)
-                for back, val in items
-            )
-
-        return [(must_edit, fits_bcast)]
-
-    if type(axis) is not int:
-        return None
-    dropping = rule is Rule.CONCATENATE and LIBRARY.get().joins.empty_1d_operand is EmptyOperand.DROPPED
-    kept = [i for i, s in enumerate(original) if not (dropping and _maybe_dropped_1d(s, bound))]
-    if len(kept) < 3:
-        return None
-    rank_counts = Counter(len(original[i]) for i in kept)
-    plans: list[_Plan] = []
-    for rank, r_count in rank_counts.items():
-        if len(kept) - r_count > 2:
-            continue
-        if rule is Rule.STACK:
-            if not -rank - 1 <= axis <= rank:
-                continue
-            skip_axis = -1
-        else:
-            if rank == 0 or not -rank <= axis < rank:
-                continue
-            skip_axis = axis if axis >= 0 else axis + rank
-        wrong_rank = [i for i in kept if len(original[i]) != rank]
-        same_rank = [i for i in kept if len(original[i]) == rank]
-        forced: dict[int, object] = {}
-        impossible = False
-        for a in range(rank):
-            if a == skip_axis:
-                continue
-            counts = Counter(d for i in same_rank if _is_free(d := original[i][a], bound))
-            if not counts:
-                continue
-            top_val, top_count = counts.most_common(1)[0]
-            if len(wrong_rank) + sum(counts.values()) - top_count > 2:
-                impossible = True
-                break
-            if top_count >= 3:
-                forced[a] = top_val
-        if impossible:
-            continue
-        forced_axes = tuple(forced.items())
-        must_set = set(wrong_rank)
-        for i in same_rank:
-            s = original[i]
-            if any(_is_free(s[a], bound) and s[a] != val for a, val in forced_axes):
-                must_set.add(i)
-        if len(must_set) > 2:
-            continue
-
-        def fits_join(
-            shape: Shape,
-            target_rank: int = rank,
-            items: tuple[tuple[int, object], ...] = forced_axes,
-            allow_drop: bool = dropping,
-        ) -> bool:
-            if allow_drop and _maybe_dropped_1d(shape, bound):
-                return True
-            return len(shape) == target_rank and all(
-                not (_is_free(shape[a], bound) and shape[a] != val) for a, val in items
-            )
-
-        plans.append((frozenset(must_set), fits_join))
-    return plans
 
 
 def _rule_name(rule: Rule | AdapterOp | str | Callable[..., Outcome[Shape]]) -> Rule:
@@ -481,113 +304,77 @@ _Call = tuple[tuple[Edit, ...], tuple[Shape, ...]]
 
 
 def _candidates(
-    original: tuple[Shape, ...],
-    options: list[list[tuple[Edit, Shape]]],
-    exchange: bool,
-    plans: list[_Plan] | None = None,
+    rule: Rule, original: tuple[Shape, ...], axis: int | None, points: _rows.Points, facts: Facts | None
 ) -> Iterator[_Call]:
-    """Every call with at most two edits, at most one to each operand, fewest edits first."""
-    swap = Edit(EXCHANGE, None)
+    """The calls with at most two edits, at most one to each operand, that no point breaks, fewest edits first.
 
-    def edited(changes: Sequence[tuple[int, Edit, Shape]], exchanged: bool = False) -> _Call:
-        shapes = list(original)
-        for i, _, s in changes:
-            shapes[i] = s
-        edits = tuple(edit for _, edit, _ in changes)
-        if exchanged:
-            return (*edits, swap), (shapes[1], shapes[0])
-        return edits, tuple(shapes)
+    They are among the first `_MAX_CANDIDATES_EXAMINED` of the calls that `_rows.Calls` counts. So the calls that a
+    point breaks count too: the more of them, the less there is left to ask the rule.
+    """
+    listed = {s: _edits(s, facts) for s in dict.fromkeys(original)}
+    given = {s: [shape for _, _, shape in edits] for s, edits in listed.items()}
 
-    if plans is None:
-        yield edited([])
-        singles = [(i, edit, s) for i, listing in enumerate(options) for edit, s in listing]
-        for one in singles:
-            yield edited([one])
-        if exchange:
-            yield edited([], exchanged=True)
-        for first in range(len(singles)):
-            for second in range(first + 1, len(singles)):
-                if singles[first][0] != singles[second][0]:
-                    yield edited([singles[first], singles[second]])
-        if exchange:
-            for one in singles:
-                yield edited([one], exchanged=True)
-        return
+    def seated(exchanged: bool = False) -> _rows.Calls:
+        return _rows.Calls(rule, axis, points, original, [given[s] for s in original], exchanged=exchanged)
 
-    if not plans:
-        return
-    if any(not must for must, _ in plans):
-        yield edited([])
-    viable = [
-        (i, edit, s, ok)
-        for i, listing in enumerate(options)
-        for edit, s in listing
-        if (ok := frozenset(p for p, (_, fits) in enumerate(plans) if fits(s)))
-    ]
-    for i, edit, s, ok in viable:
-        if any(plans[p][0] <= {i} for p in ok):
-            yield edited([(i, edit, s)])
-    if len(plans) == 1 and plans[0][0]:
-        must = plans[0][0]
-        if len(must) == 2:
-            m1, m2 = sorted(must)
-            for i1, e1, s1, _ in viable:
-                if i1 == m1:
-                    for i2, e2, s2, _ in viable:
-                        if i2 == m2:
-                            yield edited([(i1, e1, s1), (i2, e2, s2)])
-        else:
-            (m,) = must
-            at_m = [(i, edit, s) for i, edit, s, _ in viable if i == m]
-            for i, e, s, _ in viable:
-                if i < m:
-                    for two in at_m:
-                        yield edited([(i, e, s), two])
-            for one in at_m:
-                for i, e, s, _ in viable:
-                    if i > m:
-                        yield edited([one, (i, e, s)])
-        return
-    for first in range(len(viable)):
-        i1, e1, s1, ok1 = viable[first]
-        for second in range(first + 1, len(viable)):
-            i2, e2, s2, ok2 = viable[second]
-            if i1 != i2 and any(plans[p][0] <= {i1, i2} for p in ok1 & ok2):
-                yield edited([(i1, e1, s1), (i2, e2, s2)])
+    def edited(*places: _rows.Edited, exchanged: bool = False) -> _Call:
+        shapes, edits = list(original), []
+        for operand, place in places:
+            kind, axes, shapes[operand] = listed[original[operand]][place]
+            edits.append(Edit(kind, operand, axes))
+        return ((*edits, Edit(EXCHANGE, None)), (shapes[1], shapes[0])) if exchanged else (tuple(edits), tuple(shapes))
+
+    calls = seated()
+    left = _MAX_CANDIDATES_EXAMINED
+    if calls.none():
+        yield edited()
+        left -= 1
+    for one in calls.one(left):
+        yield edited(one)
+    left -= calls.singles
+    exchanged = seated(exchanged=True) if rule is Rule.MATMUL else None
+    if exchanged is not None and exchanged.none():
+        yield edited(exchanged=True)
+        left -= 1
+    for two in calls.two(max(left, 0)):
+        yield edited(*two)
+    left -= calls.pairs
+    for one in exchanged.one(max(left, 0)) if exchanged is not None else ():
+        yield edited(one, exchanged=True)
 
 
-def _edits(operand: int, shape: Shape, facts: Facts | None) -> list[tuple[Edit, Shape]]:
-    """The edits of one operand that change it, each with the shape it gives, one edit per shape.
+def _edits(shape: Shape, facts: Facts | None) -> list[tuple[str, tuple[int, ...], Shape]]:
+    """The edits that change an operand, each a kind, its axes and the shape it gives, one edit per shape.
 
     An operand of as many axes as a rule takes gets no other one: no rule could be asked about it.
     """
     at = run_at(shape)
     sizes = [i for i in range(len(shape)) if i != at]
-    out: list[tuple[Edit, Shape]] = []
+    out: list[tuple[str, tuple[int, ...], Shape]] = []
     for j in range(len(shape), -1, -1) if len(sizes) < MAX_AXES else ():
         edited = (*shape[:j], 1, *shape[j:])
-        out.append((Edit(ADD_AXIS, operand, (_axis(edited, j),)), edited))
+        out.append((ADD_AXIS, (_axis(edited, j),), edited))
     for second in reversed(sizes):
         for first in reversed([i for i in sizes if i < second]):
             swapped = list(shape)
             swapped[first], swapped[second] = swapped[second], swapped[first]
-            out.append((Edit(SWAP_AXES, operand, (_axis(shape, first), _axis(shape, second))), tuple(swapped)))
+            out.append((SWAP_AXES, (_axis(shape, first), _axis(shape, second)), tuple(swapped)))
     for source in reversed(sizes):
         rest = (*shape[:source], *shape[source + 1:])
         for j in range(len(rest), -1, -1):
             moved = (*rest[:j], shape[source], *rest[j:])
-            out.append((Edit(MOVE_AXIS, operand, (_axis(shape, source), _axis(moved, j))), moved))
+            out.append((MOVE_AXIS, (_axis(shape, source), _axis(moved, j)), moved))
     for i in reversed(sizes):
         size = shape[i]
         assert not isinstance(size, Run)
         if equal(size, 1, facts):
-            out.append((Edit(DROP_AXIS, operand, (_axis(shape, i),)), (*shape[:i], *shape[i + 1:])))
-    kept: list[tuple[Edit, Shape]] = []
+            out.append((DROP_AXIS, (_axis(shape, i),), (*shape[:i], *shape[i + 1:])))
+    kept: list[tuple[str, tuple[int, ...], Shape]] = []
     shapes = {shape}
-    for edit, edited_shape in out:
-        if edited_shape not in shapes:
-            shapes.add(edited_shape)
-            kept.append((edit, edited_shape))
+    for kind, axes, edited in out:
+        if edited not in shapes:
+            shapes.add(edited)
+            kept.append((kind, axes, edited))
     return kept
 
 

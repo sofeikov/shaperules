@@ -212,34 +212,46 @@ def _column(at: int) -> tuple[int, ...]:
 
 
 @lru_cache(maxsize=64)
-def drawn(facts: Facts, names: tuple[str, ...]) -> Points | None:
+def drawn(facts: Facts, names: tuple[str, ...], *, alone: bool = False) -> Points | None:
     """Points that `facts` allow, with a size for each of `names` and each name of the facts; None where none is found.
 
-    They depend on the facts and the names only: each call draws the same.
+    They depend on the facts and the names only: each call draws the same. `alone` leaves out the facts about other
+    names, which no fact may tie to these but by saying that two sizes differ.
     """
     known = [fact for fact in facts._stated if fact[1] != _smt._RANK]
+    fixed, within = facts._fixed, _in_order(facts)
+    if alone:
+        known = [fact for fact in known if _smt.stated_names((fact,)).issubset(names)]
+        fixed = {who: value for who, value in fixed.items() if who in names}
+        within = [fact for fact in within if fact[0] in names]
     every = set(names).union(who for who, _, _ in known)
     for *_, bound in known:
         if isinstance(bound, PolyForm):
             every.update(forms.names(bound))
-    fixed = facts._fixed
     for value in fixed.values():
         if isinstance(value, PolyForm):
             every.update(forms.names(value))
     free = sorted(every.difference(fixed))
     if not known:
-        return _drawn(facts, known, free, _MOST)
-    if _in_order(facts):
+        return _drawn(facts, known, fixed, within, free, _MOST)
+    if within:
         # Most draws keep to such facts, since `_drawn` takes the sizes within them: a few draws do.
-        points = _drawn(facts, known, free, _MOST)
+        points = _drawn(facts, known, fixed, within, free, _MOST)
         if points is not None and points.all.bit_count() >= _ENOUGH:
             return points
-    return _drawn(facts, known, free, _DRAWN)
+    return _drawn(facts, known, fixed, within, free, _DRAWN)
 
 
-def _drawn(facts: Facts, known: list[tuple[str, str, Dim]], free: list[str], size: int) -> Points | None:
-    """`drawn`, of `size` draws, with the `known` facts about sizes and the names `free` that none of them fixes."""
-    fixed = facts._fixed
+def _drawn(
+    facts: Facts,
+    known: list[tuple[str, str, Dim]],
+    fixed: Mapping[str, int | PolyForm],
+    within: list[tuple[str, PolyForm]],
+    free: list[str],
+    size: int,
+) -> Points | None:
+    """`drawn`, of `size` draws, with the `known` facts about sizes, those `within` others in the order they are taken
+    in, and the names `free` that none of them makes `fixed`."""
     columns: dict[str, list[int]] = {}
     for at, who in enumerate(free):
         low, high, step = facts._low.get(who, 0), facts._high.get(who), facts._divisors.get(who, 1)
@@ -260,7 +272,7 @@ def _drawn(facts: Facts, known: list[tuple[str, str, Dim]], free: list[str], siz
     if not known:
         return Points(columns, size)
     try:
-        for who, bound in _in_order(facts):
+        for who, bound in within:
             # Names drawn one by one seldom keep to many facts like `e <= n-s`: each size is taken within its bound.
             low, step = facts._low.get(who, 0), facts._divisors.get(who, 1)
             most = Points(columns, size).values(bound)

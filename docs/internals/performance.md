@@ -34,19 +34,38 @@ The timings vary by a few tenths of a microsecond from run to run. The common Ti
 
 ## Repairs
 
-[`repairs`](../guide/repairs.md) is a search, not a question: it tries the call once for each way of editing it, and a client asks for it only when a call fails. Most of the calls it tries put two sizes at one place that need not fit, such as two integers that differ, or a name and an integer, and a check of a few microseconds turns those away before the rule is asked. A name that the facts upper-bound or equate is left to the rule, as is every formula; lower bounds, exclusions, and divisibility facts still take the fast check. For `broadcast`, `stack`, and `concatenate` with three or more operands, majority pre-filtering also drops edit pairs that cannot resolve clashing axes, so 32-operand `stack` and `concatenate` searches finish in a few milliseconds. Taken on the same machine after 0.16.0, with the change that added the check ([#132](https://github.com/sofeikov/shaperules/issues/132)), each time the best of 5 runs of 20 calls:
+[`repairs`](../guide/repairs.md) is a search, not a question: it tries the call once for each way of editing it, and a client asks for it only when a call fails. Most of the calls it tries put two sizes at one place that need not fit, and `src/shaperules/_rows.py` turns those away before the rule is asked. A `Known` holds at every size that the facts allow, so a call that fails at one choice of sizes has none. Each operand and each edit of one is read once at a few such choices, the *points*: one where the facts leave every name unbounded, no size could be negative and no shape has a run, up to eight otherwise, and at least six with a run. At a point the shapes are integers, and which pairs of edited operands fail is found for all pairs at once, by comparing sets of bits. This holds alike for names that facts bound or equate, for formulas, for runs of axes, which get a length at each point, and for any number of operands.
+
+A point is used only where every size of the call is at least 0. A name that the facts neither bound above nor equate is a large number that keeps to its lower bound and its divisor, except where a size would then be negative, as `5-n` is: the names of such a size take small values that keep it from that. So the search stays right should a rule prove an answer from the fact that no size is negative.
+
+The other names take their sizes in groups, each of the names that the facts tie to each other. Where no sizes are found for a group, as for `n == h*w` with `n == 50176`, only the calls that need its names are left to the rule, and `n` still has its one size. A group that no operand names is not looked at, so facts about other sizes of a model neither slow a search nor change its repairs.
+
+Under facts some sizes differ at no point and yet are not proven to fit, such as two names that are at most 1. Where that is so, the rule is first asked about the sizes that meet at each single axis, once for each set of sizes, since a call is proven only where each of its axes is. And calls whose operands the facts make equal are asked about once, where no repair comes of the others.
+
+The timings are taken on an Intel Core i5-14600KF, Python 3.14, NumPy 2.6, after 0.26.0, with the change that added the points ([#517](https://github.com/sofeikov/shaperules/issues/517)), in CPU time, each the best of 5 runs of 20 calls:
 
 | Search | Calls tried | Rule asked | Time |
 |---|---|---|---|
-| `sr.repairs(sr.broadcast, [("n",), ("n", "k")])` | 15 | 7 | 0.18 ms |
-| `sr.repairs(sr.matmul, [("n", "k"), ("n", "k")])` | 25 | 9 | 0.28 ms |
-| `sr.repairs(sr.broadcast, [("b", "n"), ("b", "n", "k")])` | 50 | 7 | 0.34 ms |
-| `sr.repairs(sr.matmul, [("a", "b", "n", "k")] * 2)` | 324 | 18 | 1.5 ms |
-| `sr.repairs(sr.broadcast, [("a", "n", "k")] * 3)` | 271 | 19 | 1.5 ms |
+| `sr.repairs(sr.broadcast, [("n",), ("n", "k")])` | 15 | 7 | 0.31 ms |
+| `sr.repairs(sr.matmul, [("n", "k"), ("n", "k")])` | 25 | 9 | 0.45 ms |
+| `sr.repairs(sr.broadcast, [("b", "n"), ("b", "n", "k")])` | 50 | 7 | 0.42 ms |
+| `sr.repairs(sr.matmul, [("a", "b", "n", "k")] * 2)` | 324 | 18 | 1.1 ms |
+| `sr.repairs(sr.broadcast, [("a", "n", "k")] * 3)` | 271 | 19 | 0.84 ms |
 
-Integer sizes take the fast path of the rule: `sr.repairs(sr.matmul, [(2, 3), (2, 3)])` takes 0.13 ms.
+Integer sizes take the fast path of the rule: `sr.repairs(sr.matmul, [(2, 3), (2, 3)])` takes 0.17 ms.
 
-An operand of $r$ axes has about $r^2$ edits, mostly moves of one axis, and a repair edits two operands, so the candidate space grows as $r^4$ for two operands and $o^2 r^4$ for $o$ (capped at 32 operands at the gate). Candidates are generated lazily in fewest-edits-first order and the search stops after examining at most 50,000 candidates (`repairs._MAX_CANDIDATES_EXAMINED`) so high-rank searches never exhaust memory. Each candidate costs the fast pre-check, a few microseconds; the rule is asked only for the few the check lets through. Two `matmul` operands of 10 names each try about 17,000 calls and take 0.06 s; a `broadcast` of two integer shapes of 12 axes tries about 36,000 and takes 0.12 s. Rank 4 with three operands, `facts=` included, takes a few milliseconds.
+An operand of $r$ axes has about $r^2$ edits, mostly moves of one axis, and a repair edits two operands, so the candidate space grows as $r^4$ for two operands and $o^2 r^4$ for $o$ (capped at 32 operands at the gate). The search stops after the first 50,000 candidates, fewest edits first (`repairs._MAX_CANDIDATES_EXAMINED`). A candidate that a point breaks counts too, so the limit bounds the calls to prove and the memory: two `broadcast` operands of 16 names and 16 ones each reach it with 725 questions to the rule, in 0.12 s. Only the candidates in which an operand that stays as written already clashes with another are not counted. Of these too, `broadcast` counts the pairs of edits where the clash is between an edited operand and a single other one: nearly all pairs are such where most sizes are 1, and three operands of 32 axes, each 8 names and 24 ones, stop at 1,160 repairs in 0.18 s. The search costs little more than its proofs, on the same machine:
+
+| Search | Rule asked | Time |
+|---|---|---|
+| Three `broadcast` operands of 4 names, each name at most 4,096 | 6 | 0.7 ms |
+| Two `broadcast` operands of 8 names, each at most 8 | 24 | 3.4 ms |
+| Two `matmul` operands of 10 names | 30 | 4.5 ms |
+| Two `broadcast` operands of a run and 10 names | 0 | 10 ms |
+| Two `broadcast` operands of 8 names, each at most 1 | 52 | 0.11 s |
+| The same with 16 names | 135 | 0.75 s |
+
+Most of the slowest searches known take a few seconds. Two operands of 32 names, each at most 1, take 4 s, since each pair of names that may meet is one proof under 32 facts. Three operands of 32 axes, each 4 names and 28 ones, find 27,181 repairs in 3.5 s, and two operands of 8 formulas of three names, each at most 1 (`a//2`, `(a+1)//2`, …), find 1,017 repairs in 4 s: each repair is one proof. Facts to which few sizes keep, such as `p == a*a*a + b*b*b + c*c*c` with `p == 1042`, cost Z3's time for each proof, 1.4 s for two operands of 5 axes. The slowest is 32 `stack` operands of 31 axes over 49 names that the facts make equal: it reaches the limit in 27 s and 370 MB.
 
 ## Cases.expanded
 
