@@ -1,0 +1,1 @@
+`layout.index` places the start of a slice wherever its length is proven and one place is right at every size where the slice selects an element: `x[n-1::-1]` starts at `n-1`, and a slice that never selects anything is placed at 0. Such layouts were `Unknown` before, with facts and without.
