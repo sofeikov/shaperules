@@ -26,11 +26,12 @@ import functools
 import heapq
 import itertools
 import operator
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from types import MappingProxyType
-from typing import Any, TypeAlias, cast
+from typing import Any, TypeAlias, TypeVar, cast
 
 from ._demand import (
     TOP_DEMAND,
@@ -100,6 +101,8 @@ from .repairs import _fits, _matches, _one_spelling, _ones, _open_run
 from .reshaping import _asked, _one_size
 from .rules import Rule
 
+_T = TypeVar("_T")
+
 _MAX_STATES = 512
 """Maximum number of drafts expanded in one search."""
 
@@ -118,6 +121,9 @@ _MAX_TARGETS_PER_EDGE = (12, 8)
 _MAX_ADAPTERS = (4, 2)
 """Maximum number of adapters to one shape listed: for a repair of one edit, and for a longer one."""
 
+_MAX_KEPT = 1024
+"""Maximum number of answers of one kind that a search keeps for drafts to share, those read last."""
+
 _LEADING_PATHS = 4
 """How many conditional repairs of one candidate are ranked before the rest of every candidate."""
 
@@ -134,7 +140,10 @@ Values: TypeAlias = dict["str | int", Shape]
 """The shape of each input, by name, and of each step, by index."""
 
 Draft: TypeAlias = tuple["_Node", ...]
-"""The user's chain with some edits made: its steps, each at the index the user gave it."""
+"""The user's chain with some edits made: the steps that differ from the user's, by index. `()` is that chain."""
+
+Changed: TypeAlias = Mapping[int, "Shape | None"]
+"""The steps of a draft with another shape than in the user's chain, by index, `None` where none is proven."""
 
 
 class _Proof(IntEnum):
@@ -184,12 +193,14 @@ class _Node:
     """One step of a draft. The search makes one for each step it meets, and knows it by `number`.
 
     Attributes:
+        index: Its place in the chain.
         step: The step, reading a `_Fed` where an adapter feeds it.
         number: What tells it from the other nodes of the search.
         call: What it shares with the nodes that make the same call, whatever operands they read.
         reads: Its operands, each with its place.
     """
 
+    index: int
     step: Step
     number: int
     call: int
@@ -198,9 +209,15 @@ class _Node:
 
 @dataclass(frozen=True, slots=True)
 class _Run:
-    """How a draft runs: the shapes proven, the first step that is not or the number of steps, and how far it stands."""
+    """How a draft runs.
 
-    values: Values
+    Attributes:
+        changed: The shape of each step before `fail` that has another one in the user's chain, in their order.
+        fail: The first step that is not proven, or the number of steps.
+        standing: How far the draft runs.
+    """
+
+    changed: Mapping[int, Shape]
     fail: int
     standing: _Standing
 
@@ -222,8 +239,17 @@ class _Found:
     draft: Draft
     proof: _Proof
     guard: Condition
-    values: Values
+    shapes: ShapeList
+    inputs: Mapping[str | int, Shape]
     position: int = 0
+
+    @property
+    def values(self) -> Values:
+        """The shape of each input, of each step and of what each adapter gives."""
+        values = dict(self.inputs)
+        values.update(enumerate(self.shapes))
+        values.update({ref.to: ref.target for node in self.draft for _, ref in node.reads if isinstance(ref, _Fed)})
+        return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,7 +511,7 @@ def _repair_graph_bound(
 
     wanted = None if expect is None else as_shape(expect)
     search = _Search(chain, wanted, facts, dialect, allow_guarded, prove_view)
-    if search.run(search.user).standing is _Standing.PROVEN:
+    if search.run(()).standing is _Standing.PROVEN:
         return (_build_repair((), chain, _forward_pass(chain, facts, dialect)[0], TRUE),)
     found = search.repairs(max_edits, allow_insert)
     return tuple(itertools.islice(search.ranked(found), max_candidates))
@@ -496,9 +522,14 @@ class _Search:
 
     A draft is the user's chain with some edits made. It has the steps the
     user's chain has, so an index means the same step in all of them: an
-    adapter adds no step, and the step it feeds reads a `_Fed` instead. Most
-    drafts differ in one step, so the rules' answers are kept by call and
-    operand shapes, and each question is asked once.
+    adapter adds no step, and the step it feeds reads a `_Fed` instead. So a
+    draft is told by the few steps that differ, and its run by the few shapes
+    that do. A search meets many more drafts than it lists, and what it keeps
+    for one that it does not list does not grow with the chain.
+
+    What follows an edit depends on the shapes that later steps read, and on
+    nothing else of the draft. So that answer is kept by those shapes (`run`,
+    `paths`), and every draft that gives them shares it.
     """
 
     def __init__(
@@ -535,16 +566,35 @@ class _Search:
         self._adapters: dict[tuple[_Source, Shape, Shape], tuple[Adapter, ...]] = {}
         self._adaptable: dict[tuple[Shape, Shape], bool] = {}
         self._reshape_mixed: dict[tuple[Shape, Shape], bool] = {}
-        self._runs: dict[Draft, _Run] = {}
+        self._followed: dict[tuple[Any, ...], _Run] = {}
         self._paths: dict[tuple[Any, ...], tuple[tuple[Condition, ShapeList], ...]] = {}
-        self._draft_paths: dict[Draft, tuple[tuple[Condition, ShapeList], ...]] = {}
+        self._whole_paths: dict[tuple[Any, ...], tuple[tuple[Condition, ShapeList], ...]] = {}
+        self._unwalked: set[Draft] = set()
+        self._changes: dict[_Node, tuple[_Change, ...]] = {}
+        self._parts: dict[_Node, tuple[Draft | None, ...]] = {}
         self._unfed: dict[_Node, _Node] = {}
         self._sub_shapes: dict[tuple[Shape, tuple[tuple[str, int], ...]], Shape | None] = {}
         self._walks = [0, 0]
         self._implies_budget: list[int] = [_MAX_IMPLIES_CASES]
-        self.user: Draft = tuple(self.node(index, step) for index, step in enumerate(chain.steps))
+        self.user = tuple(self.node(index, step) for index, step in enumerate(chain.steps))
+        self.inputs = _input_map(chain.inputs)
+        count = len(self.user)
+        readers: list[list[int]] = [[] for _ in self.user]
+        for node in self.user:
+            for to in {ref.to for _, ref in node.reads if isinstance(ref.to, int)}:
+                readers[to].append(node.index)
+        self.readers = tuple(map(tuple, readers))
+        # What the last step gives is read once more, by `expect`.
+        self.last_reader = (*(max(some, default=-1) for some in readers[:-1]), count)
+        # The shape of each step of the user's chain, also after the first that fails where it reads none of those.
+        self.base: list[Shape | None] = []
+        for node in self.user:
+            self.base.append(self.shape(node, {}))
+        self.broken = frozenset(index for index, shape in enumerate(self.base) if shape is None)
+        self.wide = tuple(index for index, shape in enumerate(self.base) if shape and not is_shape(shape))
+        self.user_run = self.follow(0, ())
         # A run in `expect` may have one axis more than any shape of the chain has.
-        most = 1 + max(map(len, self.run(self.user).values.values()), default=0)
+        most = 1 + max(map(len, self.proven((), self.user_run).values()), default=0)
         self.asked_for = TOP_DEMAND if wanted is None else demand_from_shape(wanted, facts, most_axes=most)
 
     # --- Drafts and their edits ---
@@ -556,78 +606,78 @@ class _Search:
             places = itertools.count()
             call = _call_text(_with_refs(step, lambda _: Ref(next(places))))
             self._nodes[text] = _Node(
-                step, len(self._nodes), self._calls.setdefault(call, len(self._calls)), tuple(_operand_refs(step))
+                index, step, len(self._nodes), self._calls.setdefault(call, len(self._calls)),
+                tuple(_operand_refs(step)),
             )
         return self._nodes[text]
 
-    def unfed(self, index: int, node: _Node) -> _Node:
+    def unfed(self, node: _Node) -> _Node:
         """`node` without the adapters that feed it: it reads operands of the user's chain only."""
         if node not in self._unfed:
             if any(isinstance(ref, _Fed) for _, ref in node.reads):
                 self._unfed[node] = self.node(
-                    index, _with_refs(node.step, lambda ref: ref.source if isinstance(ref, _Fed) else ref)
+                    node.index, _with_refs(node.step, lambda ref: ref.source if isinstance(ref, _Fed) else ref)
                 )
             else:
                 self._unfed[node] = node
         return self._unfed[node]
 
+    def steps(self, draft: Draft) -> list[_Node]:
+        """Every step of `draft`, those of the user's chain among them."""
+        nodes = list(self.user)
+        for node in draft:
+            nodes[node.index] = node
+        return nodes
+
     def changes(self, draft: Draft) -> tuple[_Change, ...]:
         """The edits that make `draft` of the user's chain, by step, the edit of a step before what feeds it."""
-        out: list[_Change] = []
-        for index, node in enumerate(draft):
-            if node is self.user[index]:
-                continue
-            if self.unfed(index, node) is not self.user[index]:
-                out.append(_Change(index, self.unfed(index, node).step))
-            out += [_Change(index, loc=loc, fed=ref) for loc, ref in node.reads if isinstance(ref, _Fed)]
-        return tuple(out)
+        return tuple(change for node in draft for change in self.changes_of(node))
 
-    def draft(self, changes: Sequence[_Change]) -> Draft | None:
-        """The user's chain with `changes` made, or None where one of them needs another that is not among them."""
-        if not changes:
-            return self.user
-        nodes = list(self.user)
-        edited: dict[int, Step] = {}
-        for change in changes:
-            if change.after is not None:
-                edited[change.step] = change.after
+    def changes_of(self, node: _Node) -> tuple[_Change, ...]:
+        """The edits that make `node` of the user's step."""
+        if node not in self._changes:
+            index, plain = node.index, self.unfed(node)
+            out = [] if plain is self.user[index] else [_Change(index, plain.step)]
+            out += [_Change(index, loc=loc, fed=ref) for loc, ref in node.reads if isinstance(ref, _Fed)]
+            self._changes[node] = tuple(out)
+        return self._changes[node]
+
+    def made(self, index: int, changes: Sequence[_Change]) -> Draft | None:
+        """The step at `index` with `changes` made, or None where one needs another that is not among them."""
+        step = next((change.after for change in changes if change.after is not None), self.chain.steps[index])
         for change in changes:
             if change.fed is None:
                 continue
-            step = edited.get(change.step, self.chain.steps[change.step])
             source = change.fed.source
             places = [loc for loc, ref in _operand_refs(step) if ref == source]
             if not places:
                 return None
             # Where the edit that exchanged the operands is not among `changes`, the operand is in its old place.
             place = change.loc if change.loc in places else places[0]
-            edited[change.step] = _replace_operand(step, place, change.fed)
-        for index, step in edited.items():
-            nodes[index] = self.node(index, step)
-        return tuple(nodes)
+            step = _replace_operand(step, place, change.fed)
+        node = self.node(index, step)
+        return () if node is self.user[index] else (node,)
+
+    def parts(self, node: _Node) -> tuple[Draft | None, ...]:
+        """What `made` gives for each part of the edits of `node`: none of them first, all of them last."""
+        if node not in self._parts:
+            choices: list[list[_Change | None]] = []
+            for change in self.changes_of(node):
+                steps = [] if change.after is None else _partial_steps(self.chain.steps[node.index], change.after)
+                choices.append([None, *(_Change(node.index, step) for step in steps), change])
+            self._parts[node] = tuple(
+                self.made(node.index, [change for change in some if change is not None])
+                for some in itertools.product(*choices)
+            )
+        return self._parts[node]
 
     def fewer(self, draft: Draft) -> Iterator[Draft]:
         """The drafts with a part of the edits of `draft`: fewer of them, or of the arguments that one changes."""
-        choices: list[list[_Change | None]] = []
-        for change in self.changes(draft):
-            steps = [] if change.after is None else _partial_steps(self.chain.steps[change.step], change.after)
-            choices.append([None, *(_Change(change.step, step) for step in steps), change])
-        for some in list(itertools.product(*choices))[:-1]:
-            less = self.draft([change for change in some if change is not None])
-            if less is not None:
-                yield less
+        for some in list(itertools.product(*map(self.parts, draft)))[:-1]:
+            if None not in some:
+                yield tuple(itertools.chain.from_iterable(cast(tuple[Draft, ...], some)))
 
     # --- Forward ---
-
-    def answer(self, node: _Node, values: Mapping[str | int, Shape]) -> Outcome[Shape] | None:
-        """What the rule says of a step over the shapes in `values`, or None where it raises."""
-        key = (node.call, tuple(values.get(ref.to) for _, ref in node.reads))
-        if key not in self._answers:
-            try:
-                self._answers[key] = _ask_step(node.step, values, self.facts, self.dialect)
-            except (TypeError, ValueError):
-                self._answers[key] = None
-        return self._answers[key]
 
     def adaptable(self, source: Shape | None, target: Shape) -> bool:
         """Whether views of `source` give `target`: another shape with as many elements."""
@@ -694,39 +744,106 @@ class _Search:
             self._held[key] = held
         return self._held[key]
 
-    def run(self, draft: Draft) -> _Run:
-        """Follow `draft` forward from its first step, as if each shape that may be adapted has an adapter."""
-        if draft not in self._runs:
-            self._runs[draft] = self.run_on(draft, _input_map(self.chain.inputs), 0)
-        return self._runs[draft]
+    def operand(self, ref: Ref, changed: Changed) -> Shape | None:
+        """The shape of an input or an earlier step, None where it is not proven."""
+        if isinstance(ref.to, str):
+            return self.inputs[ref.to]
+        return changed[ref.to] if ref.to in changed else self.base[ref.to]
 
-    def run_on(self, draft: Draft, before: Values, start: int) -> _Run:
-        """Follow `draft` forward from the step at `start`, with the shapes of what comes before it."""
-        values = dict(before)
-        for index in range(start, len(draft)):
-            node = draft[index]
-            for _, ref in node.reads:
-                if isinstance(ref, _Fed):
-                    if not self.adaptable(values.get(ref.source.to), ref.target):
-                        return _Run(values, index, _Standing.REFUSED)
-                    values[ref.to] = ref.target
-            outcome = self.answer(node, values)
+    def shape(self, node: _Node, changed: Changed) -> Shape | None:
+        """The shape of a step over those of a draft, or None where the rules prove none."""
+        outcome = self.outcome(node, changed)
+        return outcome.value if isinstance(outcome, Known) else None
+
+    def outcome(self, node: _Node, changed: Changed) -> Outcome[Shape] | None:
+        """What the rule says of a step over the shapes of a draft, None where one is not proven or the rule raises."""
+        shapes = []
+        for _, ref in node.reads:
+            if isinstance(ref, _Fed):
+                shape = ref.target if self.adaptable(self.operand(ref.source, changed), ref.target) else None
+            else:
+                shape = self.operand(ref, changed)
+            if shape is None:
+                return None
+            shapes.append(shape)
+        key = (node.call, tuple(shapes))
+        if key not in self._answers:
+            values = {ref.to: shape for (_, ref), shape in zip(node.reads, shapes, strict=True)}
+            try:
+                self._answers[key] = _ask_step(node.step, values, self.facts, self.dialect)
+            except (TypeError, ValueError):
+                self._answers[key] = None
+        return self._answers[key]
+
+    def run(self, draft: Draft, known: _Run | None = None) -> _Run:
+        """How `draft` runs, as if each shape that may be adapted has an adapter.
+
+        With `known`, the run of a draft that arrives at the first step of
+        `draft`, the edits which that one has before this step are made too.
+        """
+        run = self.user_run if known is None else known
+        for node in draft:
+            index = node.index
+            if run.fail < index:
+                break
+            changed = {step: shape for step, shape in run.changed.items() if step < index}
+            outcome = self.outcome(node, changed)
             if not isinstance(outcome, Known):
-                return _Run(values, index, self.unproven(outcome))
-            values[index] = outcome.value
-        return _Run(values, len(draft), self.result(values[len(draft) - 1]))
+                return _Run(changed, index, self.unproven(outcome))
+            if outcome.value != self.base[index]:
+                changed[index] = outcome.value
+            live = tuple(item for item in changed.items() if self.last_reader[item[0]] > index)
+            rest = _recent(self._followed, self.follow, index + 1, live)
+            run = rest if len(live) == len(changed) else _Run({**changed, **rest.changed}, rest.fail, rest.standing)
+        return run
+
+    def follow(self, start: int, given: tuple[tuple[int, Shape], ...]) -> _Run:
+        """How the user's chain goes on from the step at `start`, with the shapes `given` of steps before it.
+
+        Only the steps that read another shape than in the user's chain are
+        asked again, and those that the rules do not prove there.
+        """
+        changed = dict(given)
+        # Any other step gives what it gives in the user's chain.
+        due = {*self.broken, *(reader for step in changed for reader in self.readers[step])}
+        for index in range(start, len(self.user)):
+            if index not in due:
+                continue
+            outcome = self.outcome(self.user[index], changed)
+            if not isinstance(outcome, Known):
+                return _Run(changed, index, self.unproven(outcome))
+            if outcome.value != self.base[index]:
+                changed[index] = outcome.value
+                due.update(self.readers[index])
+        last = len(self.user) - 1
+        return _Run(changed, last + 1, self.result(cast(Shape, changed.get(last, self.base[last]))))
+
+    def proven(self, draft: Draft, run: _Run) -> Values:
+        """The shapes `run` proves, and what the adapters of `draft` give."""
+        return self.values(draft, run.changed, run.fail)
 
     def beyond(self, draft: Draft, run: _Run) -> Values:
-        """The shapes `run` proves, and those of later steps that read nothing of the first step it does not prove."""
-        values = dict(run.values)
-        for index in range(run.fail + 1, len(draft)):
-            node = draft[index]
-            fed = [ref for _, ref in node.reads if isinstance(ref, _Fed)]
-            values.update({ref.to: ref.target for ref in fed if self.adaptable(values.get(ref.source.to), ref.target)})
-            if all(ref.to in values for _, ref in node.reads):
-                outcome = self.answer(node, values)
-                if isinstance(outcome, Known):
-                    values[index] = outcome.value
+        """`proven`, and the shapes of later steps that read nothing of a step the rules do not prove."""
+        changed: dict[int, Shape | None] = {**run.changed, run.fail: None}
+        nodes = self.steps(draft)
+        for index in range(run.fail + 1, len(nodes)):
+            changed[index] = self.shape(nodes[index], changed)
+        return self.values(draft, changed, len(nodes))
+
+    def shapes(self, changed: Mapping[int, Shape], end: int) -> ShapeList:
+        """The shape of each step before `end`, where all are proven."""
+        return tuple(cast(Shape, changed.get(index, self.base[index])) for index in range(end))
+
+    def values(self, draft: Draft, changed: Changed, end: int) -> Values:
+        """The shapes there are of the inputs, of the steps before `end` and of what the adapters of `draft` give."""
+        values = dict(self.inputs)
+        for index, shape in enumerate(self.base[:end]):
+            shape = changed.get(index, shape)
+            if shape is not None:
+                values[index] = shape
+        for ref in (ref for node in draft for _, ref in node.reads if isinstance(ref, _Fed)):
+            if self.adaptable(values.get(ref.source.to), ref.target):
+                values[ref.to] = ref.target
         return values
 
     def unproven(self, outcome: Outcome[Shape] | None) -> _Standing:
@@ -746,7 +863,8 @@ class _Search:
     # --- Backward ---
 
     def demands(
-        self, draft: Draft, values: Mapping[str | int, Shape], reach: Sequence[frozenset[int]], blame: int | None
+        self, draft: Sequence[_Node], values: Mapping[str | int, Shape], reach: Sequence[frozenset[int]],
+        blame: int | None,
     ) -> tuple[list[ShapeDemand], dict[tuple[int, ArgLoc], ShapeDemand]]:
         """What the steps after each step ask of its result, and what each step asks of each operand.
 
@@ -802,45 +920,49 @@ class _Search:
         proven: dict[Draft, None] = {}
         min_proven = max_edits + 1
         # The drafts not proven, each with how far its edits are a guess.
-        others: dict[Draft, int] = {self.user: 0}
-        regressed_map: dict[Draft, int] = {self.user: 0}
-        # `(edits, late, regressed, serial, draft)`. `late` is 1 where an edit gives what later steps do not take yet;
-        # `regressed` is 1 where an edit moves the first failure earlier than its parent's.
-        serial = itertools.count()
-        heap: list[tuple[int, int, int, int, Draft]] = [(0, 0, 0, next(serial), self.user)]
+        others: dict[Draft, int] = {(): 0}
+        # Those of them where no edit moves the first failure earlier than its parent's.
+        steady: set[Draft] = {()}
+        # The drafts to expand by `(edits, late, back)`, the least first, each in the order they were found. `late` is 1
+        # where an edit gives what later steps do not take yet, and `back` where the draft is not `steady`.
+        queues: dict[tuple[int, int, bool], deque[Draft]] = {(0, 0, False): deque([()])}
         expanded = 0
-        while heap and expanded < _MAX_STATES:
-            count, late, regressed, _, draft = heapq.heappop(heap)
-            if regressed and min_proven <= count:
+        while queues and expanded < _MAX_STATES:
+            count, late, back = first = min(queues)
+            draft = queues[first].popleft()
+            if not queues[first]:
+                del queues[first]
+            if back and min_proven <= count:
                 continue
             expanded += 1
             parent_fail = self.run(draft).fail
-            for place, guess, child in self.children(draft, max_edits - count, allow_insert):
+            for place, guess, child, child_run in self.children(draft, max_edits - count, allow_insert):
                 guess = max(others[draft], guess)
                 if child in proven:
                     continue
-                child_run = self.run(child)
                 if child_run.standing is _Standing.PROVEN:
                     proven[child] = None
                     if count + 1 < min_proven:
                         min_proven = count + 1
                     continue
-                child_reg = max(regressed, 1 if child_run.fail < parent_fail else 0)
+                child_back = back or child_run.fail < parent_fail
+                if not child_back:
+                    steady.add(child)
                 if child in others:
                     others[child] = min(others[child], guess)
-                    regressed_map[child] = min(regressed_map[child], child_reg)
                     continue
                 others[child] = guess
-                regressed_map[child] = child_reg
                 if count + 1 < max_edits:
-                    heapq.heappush(heap, (count + 1, max(late, place), child_reg, next(serial), child))
+                    queues.setdefault((count + 1, max(late, place), child_back), deque()).append(child)
 
         found: dict[Draft, _Found] = {}
         for draft in proven:
             # Where fewer of the edits are a repair already, that is the one to list.
             smaller = [less for less in self.fewer(draft) if self.run(less).standing is _Standing.PROVEN]
             for least in [less for less in smaller if not any(sub in smaller for sub in self.fewer(less))] or [draft]:
-                found.setdefault(least, _Found(least, _Proof.RULES, TRUE, self.run(least).values))
+                if least not in found:
+                    shapes = self.shapes(self.run(least).changed, len(self.user))
+                    found[least] = _Found(least, _Proof.RULES, TRUE, shapes, self.inputs)
         listed = list(found.values())
         if self.allow_guarded:
             # An order of axes that no step asks for fits where enough sizes are equal, and a path costs much to follow.
@@ -848,21 +970,24 @@ class _Search:
             alone = [draft for draft, guess in others.items() if guess and len(self.changes(draft)) == 1]
             guesses = () if proven else sorted(alone, key=others.__getitem__)[:_MAX_GUESSES]
             waiting = [
-                *(draft for draft, guess in others.items() if not guess and (not proven or not regressed_map[draft])),
+                *(draft for draft, guess in others.items() if not guess and (not proven or draft in steady)),
                 *guesses,
             ]
-            told = set(others)
+            told: set[Draft] = set()
             for draft in waiting:
-                listed += self.guarded(draft)
+                paths = self.guarded(draft)
+                if paths is None:
+                    continue
+                listed += paths
                 # The search makes some edits of two arguments and never the one of them that does as well.
-                for less in self.fewer(draft) if self._draft_paths.get(draft) else ():
-                    if less not in told and self.paths(less):
+                for less in self.fewer(draft):
+                    if less not in others and less not in told and self.paths(less):
                         told.add(less)
                         waiting.append(less)
         return listed
 
-    def children(self, draft: Draft, left: int, allow_insert: bool) -> Iterator[tuple[int, int, Draft]]:
-        """The drafts one edit on from `draft`, with 1 where the edit is `late` and how far it is a guess.
+    def children(self, draft: Draft, left: int, allow_insert: bool) -> Iterator[tuple[int, int, Draft, _Run]]:
+        """The drafts one edit on from `draft`, with 1 where the edit is `late`, how far it is a guess, and its run.
 
         `left` edits may still be made. A repair edits the first step that is
         not proven or one before it: none after it makes it run. The last edit
@@ -871,59 +996,63 @@ class _Search:
         """
         run = self.run(draft)
         values = self.beyond(draft, run)
-        deep = 0 if draft is self.user else 1
-        reach = _forward_reachability(draft)
-        shared = self.demands(draft, values, reach, None)
-        # The steps after an edited one see its result only, so one answer serves for every edit that gives it.
-        ends: dict[tuple[int, Shape], _Standing] = {}
-        least = _Standing.CASES if self.allow_guarded else _Standing.PROVEN
+        nodes = self.steps(draft)
+        reach = _forward_reachability(nodes)
+        shared = self.demands(nodes, values, reach, None)
+        least = _Standing.REFUSED if left > 1 else _Standing.CASES if self.allow_guarded else _Standing.PROVEN
+        deep = 1 if draft else 0
 
-        def serves(index: int, node: _Node, fed: _Fed | None = None) -> bool:
-            """Whether to keep `draft` with `node` at `index`."""
-            if left > 1:
-                return True
-            outcome = self.answer(node, {**values, fed.to: fed.target} if fed is not None else values)
-            if not isinstance(outcome, Known):
-                return self.unproven(outcome) >= least
-            key = (index, outcome.value)
-            if key not in ends:
-                changed = (*draft[:index], node, *draft[index + 1:])
-                ends[key] = self.run_on(changed, {**values, index: outcome.value}, index + 1).standing
-            return ends[key] >= least
-
-        for index in range(min(run.fail, len(draft) - 1) + 1):
-            node = draft[index]
+        for index in range(min(run.fail, len(nodes) - 1) + 1):
+            node = nodes[index]
             on_steps, on_edges = (
-                self.demands(draft, values, reach, index) if _interferes(draft, index, reach) else shared
+                self.demands(nodes, values, reach, index) if _interferes(nodes, index, reach) else shared
             )
-            # The demand holds for the steps after this one as they are. Where an edit is left for one of them, this
-            # step may also give what they do not take yet.
-            if self.unfed(index, node) is self.user[index]:
-                for late, demand in enumerate((on_steps[index], TOP_DEMAND)[:left]):
-                    for step in self.solutions(node, demand, values, _MAX_LOCAL_SOLUTIONS[deep]):
-                        edited = self.node(index, step)
-                        if edited is not node and serves(index, edited):
-                            yield late, 0, (*draft[:index], edited, *draft[index + 1:])
-            # What the step asks of an operand by itself, whatever is asked of its result.
-            own = {
-                loc: alone for loc, _, _, alone in self.asked(node, TOP_DEMAND, values, False)
-            } if allow_insert and left > 1 else {}
-            for loc, ref in node.reads if allow_insert else ():
-                source = values.get(ref.to)
-                if isinstance(ref, _Fed) or source is None or run_at(source) is not None or ref.to in self._refused:
-                    continue
-                exact = on_edges.get((index, loc), TOP_DEMAND)
-                for late, (out_d, demand) in enumerate(
-                    ((on_steps[index], exact), (TOP_DEMAND, own.get(loc, TOP_DEMAND)))[:left]
-                ):
-                    hint = _broadcast_target_hint(node.step, loc, out_d, values, facts=self.facts)
-                    for target, guess in self.targets(
-                        demand if hint is None else hint, source, _MAX_TARGETS_PER_EDGE[deep]
-                    ):
-                        fed = _Fed(f"{self._prefix}f:{ref.to!r} as {target!r}", ref, target)
-                        edited = self.node(index, _replace_operand(node.step, loc, fed))
-                        if serves(index, edited, fed):
-                            yield late, guess, (*draft[:index], edited, *draft[index + 1:])
+            before = tuple(other for other in draft if other.index < index)
+            after = tuple(other for other in draft if other.index > index)
+            edits = self.step_edits(node, on_steps[index], values, left, _MAX_LOCAL_SOLUTIONS[deep])
+            if allow_insert:
+                edits = itertools.chain(
+                    edits, self.edge_edits(node, on_steps[index], on_edges, values, left, _MAX_TARGETS_PER_EDGE[deep])
+                )
+            for late, guess, edited in edits:
+                child_run = self.run((edited, *after), run)
+                if child_run.standing >= least:
+                    yield late, guess, (*before, edited, *after), child_run
+
+    def step_edits(
+        self, node: _Node, demand: ShapeDemand, values: Mapping[str | int, Shape], left: int, limit: int
+    ) -> Iterator[tuple[int, int, _Node]]:
+        """`node` with its arguments changed, up to `limit` for each demand, none where the draft changes them already.
+
+        `demand` holds for the steps after this one as they are. Where an edit
+        is left for one of them, this step may also give what they do not take
+        yet: such an edit is `late`.
+        """
+        if self.unfed(node) is not self.user[node.index]:
+            return
+        for late, wanted in enumerate((demand, TOP_DEMAND)[:left]):
+            for step in self.solutions(node, wanted, values, limit):
+                edited = self.node(node.index, step)
+                if edited is not node:
+                    yield late, 0, edited
+
+    def edge_edits(
+        self, node: _Node, asked: ShapeDemand, on_edges: Mapping[tuple[int, ArgLoc], ShapeDemand],
+        values: Mapping[str | int, Shape], left: int, limit: int,
+    ) -> Iterator[tuple[int, int, _Node]]:
+        """`node` with an adapter on one operand, for what is `asked` of its result and the demands `on_edges`."""
+        # What the step asks of an operand by itself, whatever is asked of its result.
+        own = {loc: alone for loc, _, _, alone in self.asked(node, TOP_DEMAND, values, False)} if left > 1 else {}
+        for loc, ref in node.reads:
+            source = values.get(ref.to)
+            if isinstance(ref, _Fed) or source is None or run_at(source) is not None or ref.to in self._refused:
+                continue
+            exact = on_edges.get((node.index, loc), TOP_DEMAND)
+            for late, (out_d, demand) in enumerate(((asked, exact), (TOP_DEMAND, own.get(loc, TOP_DEMAND)))[:left]):
+                hint = _broadcast_target_hint(node.step, loc, out_d, values, facts=self.facts)
+                for target, guess in self.targets(demand if hint is None else hint, source, limit):
+                    fed = _Fed(f"{self._prefix}f:{ref.to!r} as {target!r}", ref, target)
+                    yield late, guess, self.node(node.index, _replace_operand(node.step, loc, fed))
 
     def solutions(
         self, node: _Node, demand: ShapeDemand, values: Mapping[str | int, Shape], limit: int
@@ -966,25 +1095,25 @@ class _Search:
 
     # --- Conditional repairs ---
 
-    def guarded(self, draft: Draft) -> list[_Found]:
-        """The paths by which a draft the rules do not prove runs, less those by which fewer of its edits do."""
-        smaller = [less for less in self.fewer(draft) if less != self.user]
+    def guarded(self, draft: Draft) -> list[_Found] | None:
+        """The paths by which a draft the rules do not prove runs, less those by which fewer of its edits do.
+
+        None where it has no path, or fewer of its edits are proven to do.
+        """
+        smaller = [less for less in self.fewer(draft) if less]
         if any(self.run(less).standing is _Standing.PROVEN for less in smaller):
-            return []
+            return None
         paths = self.paths(draft)
         if not paths:
-            return []
-        as_written = self.paths(self.user)
+            return None
+        as_written = self.paths(())
         # A part that runs just as the chain given does, such as `axis=1` for `axis=-1`, is no edit at all.
         real = [gives for less in smaller if (gives := self.paths(less)) != as_written]
         fewer = dict.fromkeys(when for gives in real for when, _ in gives)
-        run = self.run(draft)
-        around = dict(run.values)
-        around.update({ref.to: ref.target for node in draft for _, ref in node.reads if isinstance(ref, _Fed)})
         out: list[_Found] = []
         for when, shapes in paths:
             # Where no shape is asked for, an edit that gives another result than the chain as written is news.
-            plain = [] if draft == self.user else [
+            plain = [] if not draft else [
                 guard for guard, gives in as_written if self.wanted is not None or gives[-1] == shapes[-1]
             ]
             if when in fewer or when in plain:
@@ -992,12 +1121,10 @@ class _Search:
             verdict = when.under(self.facts)
             if verdict is False or _implies(when, (*fewer, *plain), self.known, budget=self._implies_budget):
                 continue
-            values = dict(around)
-            values.update(enumerate(shapes))
             if verdict is True:
                 # Paths exclude one another, so no other one is left.
-                return [_Found(draft, _Proof.CASES, TRUE, values)]
-            out.append(_Found(draft, _Proof.GUARD, when, values, len(out)))
+                return [_Found(draft, _Proof.CASES, TRUE, shapes, self.inputs)]
+            out.append(_Found(draft, _Proof.GUARD, when, shapes, self.inputs, len(out)))
         return out
 
     def paths(self, draft: Draft) -> tuple[tuple[Condition, ShapeList], ...]:
@@ -1006,70 +1133,82 @@ class _Search:
         The steps the rules prove add no condition, so the walk starts at the
         first one they do not. Drafts that are alike from there on share it.
         """
-        if draft in self._draft_paths:
-            return self._draft_paths[draft]
         run = self.run(draft)
-        if run.standing is not _Standing.CASES:
-            self._draft_paths[draft] = ()
+        if run.standing is not _Standing.CASES or draft in self._unwalked:
             return ()
-        start = min(run.fail, len(draft) - 1)
-        if not all(is_shape(run.values[index]) for index in range(start)):
+        changed = run.changed
+        start = min(run.fail, len(self.user) - 1)
+        if (
+            any(index < start and not is_shape(shape) for index, shape in changed.items())
+            or any(index < start and index not in changed for index in self.wide)
+        ):
             # The walk takes a shape past the gate's limits from a step of its own, and not as an input.
             start = 0
-        inputs: dict[str, Shape] = {}
-        for node in draft[start:]:
-            for _, ref in node.reads:
-                if isinstance(ref, _Fed):
-                    if not self.adaptable(run.values.get(ref.source.to), ref.target):
-                        self._draft_paths[draft] = ()
-                        return ()
-                    inputs[cast(str, ref.to)] = ref.target
-                elif not isinstance(ref.to, int) or ref.to < start:
-                    inputs[ref.to if isinstance(ref.to, str) else f"{self._prefix}s:{ref.to}"] = run.values[ref.to]
-        key = (tuple(node.number for node in draft[start:]), tuple(inputs.items()))
+        later = {node.index: node for node in draft if node.index >= start}
+        read = set()
+        for ref in (ref for node in later.values() for _, ref in node.reads):
+            read.add(ref.to)
+            if isinstance(ref, _Fed):
+                proven = isinstance(ref.source.to, str) or ref.source.to < run.fail
+                if not proven or not self.adaptable(self.operand(ref.source, changed), ref.target):
+                    return ()
+        before = tuple((index, shape) for index, shape in changed.items() if index < start)
+        live = tuple(
+            (index, shape) for index, shape in before
+            if index in read or any(reader >= start and reader not in later for reader in self.readers[index])
+        )
+        key = (start, tuple(node.number for node in later.values()), live)
         if key not in self._paths:
             longer = len(self.changes(draft)) > 1
             if self._walks[longer] >= _MAX_WALKS[longer]:
-                self._draft_paths[draft] = ()
+                self._unwalked.add(draft)
                 return ()
             self._walks[longer] += 1
+            self._paths[key] = self.walk(self.chain_from(start, draft, run))
+        return _recent(self._whole_paths, self.whole, key, before)
 
-            def renamed(ref: Ref) -> Ref:
-                """The operand in the chain of the steps from `start` on."""
-                if isinstance(ref.to, int) and ref.to >= start:
-                    return Ref(ref.to - start)
-                return Ref(ref.to if isinstance(ref.to, str) else f"{self._prefix}s:{ref.to}")
+    def chain_from(self, start: int, draft: Draft, run: _Run) -> Chain:
+        """The steps of `draft` from the one at `start` on, as a chain of which the shapes before it are inputs."""
 
-            steps = [_with_refs(node.step, renamed) for node in draft[start:]]
-            self._paths[key] = self.walk(_chain(inputs, tuple(steps), {}))
+        def renamed(ref: Ref) -> Ref:
+            """The operand in that chain."""
+            if isinstance(ref.to, int) and ref.to >= start:
+                return Ref(ref.to - start)
+            return Ref(ref.to if isinstance(ref.to, str) else f"{self._prefix}s:{ref.to}")
+
+        nodes = self.steps(draft)[start:]
+        inputs = {
+            cast(str, renamed(ref).to):
+                ref.target if isinstance(ref, _Fed) else cast(Shape, self.operand(ref, run.changed))
+            for node in nodes for _, ref in node.reads if isinstance(ref.to, str) or ref.to < start
+        }
+        return _chain(inputs, tuple(_with_refs(node.step, renamed) for node in nodes), {})
+
+    def whole(
+        self, key: tuple[Any, ...], given: tuple[tuple[int, Shape], ...]
+    ) -> tuple[tuple[Condition, ShapeList], ...]:
+        """The paths kept by `key`, with the shapes of the steps before them, less those that no sizes take.
+
+        `given` are the shapes before them that the user's chain does not have.
+        """
         found = []
+        before = self.shapes(dict(given), key[0])
         input_shapes = tuple(self.chain.inputs.values())
         for when, shapes in self._paths[key]:
             pins = when.pins()
-            before = [run.values[index] for index in range(start)]
+            proven = before
             if pins:
                 pin_key = tuple(sorted(pins.items()))
                 pinned = set(pins)
-                if any(self._sub(shape, pins, pin_key, pinned) is None for shape in input_shapes):
+                put_in = [self._sub(shape, pins, pin_key, pinned) for shape in (*input_shapes, *before)]
+                if None in put_in:
                     continue
-                substituted: list[Shape] = []
-                valid = True
-                for shape in before:
-                    sub = self._sub(shape, pins, pin_key, pinned)
-                    if sub is None:
-                        valid = False
-                        break
-                    substituted.append(sub)
-                if not valid:
-                    continue
-                before = substituted
+                proven = tuple(cast("list[Shape]", put_in[len(input_shapes):]))
             known = self.known.where(when)
-            if known is None or _has_negative_dim((*input_shapes, *before, *shapes), known):
+            if known is None or _has_negative_dim((*input_shapes, *proven, *shapes), known):
                 continue
-            found.append((when, (*before, *shapes)))
-        result = tuple(found)
-        self._draft_paths[draft] = result
-        return result
+            found.append((when, (*proven, *shapes)))
+        return tuple(found)
 
     def _sub(
         self, shape: Shape, pins: Mapping[str, int], pin_key: tuple[tuple[str, int], ...], pinned: set[str]
@@ -1122,15 +1261,14 @@ class _Search:
         for one in found:
             changes = self.changes(one.draft)
             key = (
-                one.guard, tuple(one.values[index] for index in range(len(one.draft))),
-                tuple(self.call(change, one) for change in changes),
+                one.guard, one.shapes, tuple(self.call(change, one) for change in changes),
             )
             distance = _distance([
                 (self.chain.steps[change.step], change.after) for change in changes if change.after is not None
             ])
             if key not in nearest or distance < nearest[key][0]:
                 nearest[key] = distance, one
-        user_values = self.beyond(self.user, self.run(self.user))
+        user_values = self.beyond((), self.user_run)
         order = functools.partial(
             _repair_order,
             user=self.user,
@@ -1173,7 +1311,7 @@ class _Search:
             known = found.guard.facts_part(self.facts)
         except Contradiction:
             known = self.facts or Facts()
-        node = found.draft[change.step]
+        node = next(node for node in found.draft if node.index == change.step)
         call = _normal_call(node.step, found.values, known)
         if call is None:
             return f"{change.step} {node.number}"
@@ -1186,7 +1324,7 @@ class _Search:
         """The repairs of one draft: one for each choice of its adapters."""
         changes = self.changes(found.draft)
         # The guard may give a size, such as `D == 1`. The adapters are made for the shapes as they are without it.
-        values = self.run(found.draft).values
+        values = self.proven(found.draft, self.run(found.draft))
         most = _MAX_ADAPTERS[0 if len(changes) == 1 else 1]
         for edits in self.chosen(changes, values, most, ()):
             if any(map(self.mends, _fewer_edits(edits))):
@@ -1248,10 +1386,10 @@ class _Search:
         """The shape of every step of `chain`, those of the adapters' steps among them."""
         places = _places(len(self.chain.steps), edits)
         pins = found.guard.pins()
-        without = self.run(found.draft).values
+        without = self.proven(found.draft, self.run(found.draft))
         values = _input_map(chain.inputs)
         values.update({at: without[index] for index, at in enumerate(places) if index in without})
-        shapes = {at: found.values[index] for index, at in enumerate(places)}
+        shapes = {at: found.shapes[index] for index, at in enumerate(places)}
         for index, step in enumerate(chain.steps):
             if index not in shapes:
                 # An adapter's step is `Known` over the shape it was made for.
@@ -1312,7 +1450,19 @@ def _ask_step(
         return _step_lookup(dialect)(step.rule)(*args, **kwargs)
 
 
-def _forward_reachability(draft: Draft) -> tuple[frozenset[int], ...]:
+def _recent(kept: dict[Any, _T], find: Callable[..., _T], *key: Any) -> _T:
+    """What `find` gives for `key`, asked again only where it is not among the `_MAX_KEPT` answers read last."""
+    if key in kept:
+        answer = kept.pop(key)
+    else:
+        answer = find(*key)
+        if len(kept) >= _MAX_KEPT:
+            del kept[next(iter(kept))]
+    kept[key] = answer
+    return answer
+
+
+def _forward_reachability(draft: Sequence[_Node]) -> tuple[frozenset[int], ...]:
     """Compute for each step `v` the set of steps reachable from `v` (including `v`), but through no adapter."""
     reach: list[frozenset[int]] = [frozenset((index,)) for index in range(len(draft))]
     for index in range(len(draft) - 1, -1, -1):
@@ -1327,7 +1477,7 @@ def _reads_twice(node: _Node, reachable: frozenset[int]) -> bool:
     return sum(ref.to in reachable for _, ref in node.reads) >= 2
 
 
-def _interferes(draft: Draft, blame: int, reach: Sequence[frozenset[int]]) -> bool:
+def _interferes(draft: Sequence[_Node], blame: int, reach: Sequence[frozenset[int]]) -> bool:
     """Return True when the step `blame` reaches two or more operands of some later step."""
     return any(index != blame and _reads_twice(draft[index], reach[blame]) for index in reach[blame])
 
@@ -1779,7 +1929,7 @@ def _repair_order(
     found: _Found,
     changes: Sequence[_Change],
     edits: Sequence[Edit],
-    user: Draft,
+    user: Sequence[_Node],
     input_names: set[str],
     most_ones: int,
     facts: Facts | None = None,
@@ -1793,6 +1943,7 @@ def _repair_order(
     views = [adapter.view for adapter in adapters]
     edge_view_rank = max([(0 if view.value else 2) if isinstance(view, Known) else 1 for view in views], default=0)
     edge_inversions = sum(adapter._inversions for adapter in adapters)
+    values = found.values
     other_shape = 0
     lost = 0
     rank_change = 0
@@ -1802,8 +1953,8 @@ def _repair_order(
             continue
         before = user[change.step].step
         reads = user[change.step].reads
-        in_shape = found.values.get(reads[0][1].to, ()) if reads else ()
-        out_shape = found.values[change.step]
+        in_shape = values.get(reads[0][1].to, ()) if reads else ()
+        out_shape = values[change.step]
         asked = _asked_shape(before)
         if asked is None or not _matches_asked(out_shape, asked, facts):
             other_shape += 1
@@ -1818,7 +1969,7 @@ def _repair_order(
             kept_in &= set(_shape_names(before_out))
         lost += len(kept_in - set(_shape_names(out_shape)))
         rank_change += abs(len(out_shape) - (len(in_shape) if asked is None else len(asked)))
-    result = found.values[len(user) - 1]
+    result = found.shapes[-1]
     kept = input_names <= {*names(result), *run_names(result)}
     # Paths past the first few of a candidate come last, so that one candidate cannot fill `max_candidates`.
     crowded = found.position >= _LEADING_PATHS

@@ -1,6 +1,7 @@
 """Tests for `shaperules.graph`: bidirectional whole-DAG repair and NumPy soundness."""
 from __future__ import annotations
 
+import contextlib
 import copy
 import functools
 import itertools
@@ -3127,6 +3128,209 @@ def test_bind_step_and__replace_fields() -> None:
     assert _replace_fields(Step("matmul", Ref("a"), b=Ref("b")), ("a", Ref("b")), ("b", Ref("a"))) == Step(
         "matmul", Ref("b"), b=Ref("a")
     )
+
+
+def _plain_walk(
+    search: graph._Search, draft: graph.Draft, whole: bool = False
+) -> tuple[graph.Values, int, graph._Standing]:
+    """The shapes of `draft`, its first step that is not proven and how far it stands, by asking each step in turn.
+
+    With `whole` the walk goes on after that step, to those that do not depend on it.
+    """
+    steps = list(search.chain.steps)
+    for node in draft:
+        steps[node.index] = node.step
+    values: graph.Values = {name: sr.as_shape(shape) for name, shape in search.chain.inputs.items()}
+    failed: tuple[int, graph._Standing] | None = None
+    for index, step in enumerate(steps):
+        fed = [ref for _, ref in _operand_refs(step) if isinstance(ref, graph._Fed)]
+        values.update({ref.to: ref.target for ref in fed if search.adaptable(values.get(ref.source.to), ref.target)})
+        outcome: sr.Outcome[sr.Shape] | None = None
+        if all(ref.to in values for _, ref in _operand_refs(step)):
+            with contextlib.suppress(TypeError, ValueError):
+                outcome = graph._ask_step(step, values, search.facts, search.dialect)
+        if isinstance(outcome, sr.Known):
+            values[index] = outcome.value
+        elif failed is None:
+            failed = index, search.unproven(outcome)
+            if not whole:
+                break
+    return values, *(failed or (len(steps), search.result(values[len(steps) - 1])))
+
+
+_TWO_BRANCHES = [
+    Step("reshape", Ref("x"), ("B", "T", "D", "H")),
+    Step("transpose", Ref(0), (0, 2, 1, 3)),
+    Step("reduce", Ref("y"), axis=-1),
+    Step("broadcast", Ref("y"), Ref(2)),
+    Step("matmul", Ref(1), Ref("w")),
+    Step("transpose", Ref(3), (1, 0, 2)),
+    Step("matmul", Ref(5), Ref("v")),
+    Step("concatenate", [Ref(4), Ref(4)], axis=1),
+]
+"""Two faults on one branch, at steps 0 and 7, and one on the other, at step 2, that no step of the first reads."""
+
+
+@pytest.mark.parametrize(
+    ("chain", "expect", "facts", "max_edits", "guarded", "breaks"),
+    [
+        (
+            Chain({"x": ("B", "T", "H*D"), "y": ("B", "T", "D"), "w": ("D", "K"), "v": ("D", "D")}, _TWO_BRANCHES),
+            ("B", "H", "T", "K"), None, 3, False, False,
+        ),
+        (
+            Chain({"x": ("B", "T", "H*D"), "y": ("B", "T", "D"), "w": ("D", "K"), "v": ("D", "D")}, _TWO_BRANCHES),
+            ("B", "2*H", "T", "K"), sr.Facts().at_least("T", 2).equal("H", "D"), 2, True, False,
+        ),
+        (
+            Chain(
+                {"x": ("*S", "T", "D"), "w": ("D", "K")},
+                [
+                    Step("reduce", Ref("x"), axis=-1),
+                    Step("broadcast", Ref("x"), Ref(0)),
+                    Step("matmul", Ref(1), Ref("w")),
+                    Step("reduce", Ref(2), axis=-1),
+                    Step("broadcast", Ref(2), Ref(3)),
+                ],
+            ),
+            ("*S", "T", "K"), sr.Facts().rank_at_least("S", 1).at_most("T", 64), 3, True, False,
+        ),
+        (
+            Chain(
+                {"x": ("B", "T", "D"), "w": ("D", "K")},
+                [
+                    Step("transpose", Ref("x"), (0, 1, 2)),
+                    Step("matmul", Ref(0), Ref("w")),
+                    Step("transpose", Ref(1), (0, 2, 1)),
+                    Step("reduce", Ref(2), axis=-1),
+                    Step("broadcast", Ref(2), Ref(3)),
+                ],
+            ),
+            ("B", "T", "K"), None, 3, False, True,
+        ),
+    ],
+    ids=["two branches", "guards and facts", "runs", "edits that break a step"],
+)
+def test_runs_of_drafts_are_those_of_a_plain_walk(
+    monkeypatch: pytest.MonkeyPatch, chain: Chain, expect: Any, facts: sr.Facts | None, max_edits: int, guarded: bool,
+    breaks: bool,
+) -> None:
+    """Issue #517: a run is put together from the shapes that differ, and says what asking every step says.
+
+    With `breaks`, some of the drafts expanded fail at a step that the user's chain proves.
+    """
+    monkeypatch.setattr(graph, "_MAX_STATES", 64)
+    search = graph._Search(chain, sr.as_shape(expect), facts, None, guarded)
+    children = search.children
+    met: set[str] = set()
+    broken = False
+
+    def checked(draft: graph.Draft, *args: Any) -> Iterator[tuple[int, int, graph.Draft, graph._Run]]:
+        nonlocal broken
+        run = search.run(draft)
+        broken |= run.fail < search.user_run.fail
+        assert (search.beyond(draft, run), run.fail, run.standing) == _plain_walk(search, draft, whole=True)
+        for late, guess, child, child_run in children(draft, *args):
+            assert search.run(child) == child_run
+            values, fail, standing = _plain_walk(search, child)
+            assert (child_run.fail, child_run.standing) == (fail, standing)
+            assert search.shapes(child_run.changed, fail) == tuple(values[index] for index in range(fail))
+            met.add(f"{len(child)} edited, {'proven' if child_run.fail == len(chain.steps) else 'not proven'}")
+            yield late, guess, child, child_run
+
+    search.children = checked  # type: ignore[method-assign]
+    search.repairs(max_edits, True)
+    assert met >= {"1 edited, not proven", "2 edited, not proven", "2 edited, proven"}
+    assert broken or not breaks
+
+
+def _guarded_search() -> tuple[graph._Search, list[graph.Draft], list[graph.Draft]]:
+    """A search with `allow_guarded`, its drafts of one edit and those of two."""
+    chain = Chain(
+        {"x": ("B", "T", "H*D"), "w": ("D", "K"), "b": ("S", "K")},
+        [
+            Step("reshape", Ref("x"), ("B", "T", "D", "H")),
+            Step("transpose", Ref(0), (0, 2, 1, 3)),
+            Step("matmul", Ref(1), Ref("w")),
+            Step("broadcast", Ref(2), Ref("b")),
+        ],
+    )
+    search = graph._Search(chain, sr.as_shape(("B", "H", "T", "K")), None, None, True)
+    one = dict.fromkeys(child for left in (2, 1) for _, _, child, _ in search.children((), left, True))
+    two = dict.fromkeys(child for draft in one for _, _, child, _ in search.children(draft, 1, True))
+    return search, list(one), [draft for draft in two if draft not in one]
+
+
+def test_paths_that_drafts_share_are_those_of_each(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #517: drafts alike from the first step not proven on share its paths, each with its own shapes before."""
+    monkeypatch.setattr(graph, "_MAX_WALKS", (10**6, 10**6))
+    search, one, two = _guarded_search()
+    # Of two edits, one may be before the first step not proven and one after, which reads what the first changed.
+    drafts = one + two[::3]
+    shared = {draft: search.paths(draft) for draft in drafts}
+    assert sum(map(bool, shared.values())) > len(search._paths) > 1
+    for draft, paths in shared.items():
+        search._paths.clear()
+        search._whole_paths.clear()
+        assert search.paths(draft) == paths
+        for _, shapes in paths:
+            assert len(shapes) == len(search.chain.steps)
+
+
+def test_a_draft_refused_a_walk_stays_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A draft past `_MAX_WALKS` has no paths, also where a draft walked later has the ones it would share."""
+    monkeypatch.setattr(graph, "_MAX_WALKS", (10**6, 0))
+    search, one, two = _guarded_search()
+    for draft in one:
+        search.paths(draft)
+    assert any(map(search.paths, two))
+
+    search, one, two = _guarded_search()
+    assert not any(map(search.paths, two))
+    assert any(map(search.paths, one))
+    assert not any(map(search.paths, two))
+
+
+def test_what_a_search_holds_does_not_grow_with_chain_and_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #517: `repair_graph` kept every shape of every draft, over 1 GB for 75 steps with guards."""
+    monkeypatch.setattr(graph, "_MAX_WALKS", (8, 4))
+    monkeypatch.setattr(graph, "_MAX_KEPT", 64)
+    steps: list[Step] = []
+    for index in range(48):
+        last = Ref(index - 1) if index else Ref("x")
+        order = (0, 1, 3, 2) if index != 24 else (0, 3, 1, 2)
+        steps.append(Step("matmul", last, Ref("w")) if index % 3 == 2 else Step("transpose", last, order))
+    chain = Chain({"x": ("B", "H", "T", "D"), "w": ("B", "H", "D", "D")}, steps)
+    search = graph._Search(chain, sr.as_shape(("B", "H", "T", "D")), None, None, True)
+    children = search.children
+    drafts: set[graph.Draft] = set()
+
+    def noted(*args: Any) -> Iterator[tuple[int, int, graph.Draft, graph._Run]]:
+        for found in children(*args):
+            drafts.add(found[2])
+            yield found
+
+    search.children = noted  # type: ignore[method-assign]
+    assert search.repairs(2, True)
+    assert len(drafts) > 40_000
+    assert max(map(len, drafts)) == 2
+    # There were more answers to share than are kept.
+    assert len(search._followed) == len(search._whole_paths) == graph._MAX_KEPT
+
+    seen: set[int] = set()
+
+    def held(value: Any) -> int:
+        """How many items `value` holds, and those in it, each counted once."""
+        if isinstance(value, graph._Run):
+            value = value.changed
+        if id(value) in seen or not isinstance(value, (dict, tuple, list, set, frozenset)):
+            return 0
+        seen.add(id(value))
+        inside = itertools.chain(value, value.values()) if isinstance(value, dict) else value
+        return len(value) + sum(map(held, inside))
+
+    # A shape for each step of each draft would be 48 a draft, and is what the search held: 2.8 million items.
+    assert sum(map(held, vars(search).values())) < 4 * len(drafts)
 
 
 def test_search_memoizes_reshape_mixes_axes(monkeypatch: pytest.MonkeyPatch) -> None:

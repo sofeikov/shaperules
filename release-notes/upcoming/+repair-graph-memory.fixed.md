@@ -1,0 +1,1 @@
+`repair_graph` takes far less memory on long chains, most of all with `allow_guarded=True`: a 45-step chain with `max_edits=2` peaks at about 115 MB where it took about 410 MB, and takes about two thirds of the time. The repairs and their order are the same.
