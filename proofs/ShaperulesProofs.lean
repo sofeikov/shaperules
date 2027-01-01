@@ -1,4 +1,5 @@
 import ShaperulesProofs.Deciding
 import ShaperulesProofs.RieszRefinement
 import ShaperulesProofs.RieszExtensions
+import ShaperulesProofs.ReshapeDivisibility
 import ShaperulesProofs.ViewFactorization
