@@ -77,7 +77,7 @@ Public rules, helpers and search entry points enforce explicit ceilings so patho
 | `diverge_chain` cells (`diverge.py`) | `40,000,000` comparisons over all cells of a call, each cell counted for `500` more (`_MOST_WORK`, `_CELL_WORK`) | Open paths end as `UNPROVEN` (`"too many comparisons"`), `complete` is `False` |
 | `repair_graph` (`graph.py`) | `max_edits` `1..4` (`MAX_EDITS`), `max_candidates` `1..1,024` (`MAX_CANDIDATES`) | `ValueError` |
 | `synthesize_adapter` (`adapters.py`) | `max_candidates` `1..1,024` (`MAX_CANDIDATES`, default `64`) | `ValueError` |
-| `repairs` (`repairs.py`) | `50,000` candidate calls examined lazily (`_MAX_CANDIDATES_EXAMINED`); no axis is added to an operand of `32` (`_gate.MAX_AXES`) | Search stops early and returns repairs proven so far |
+| `repairs` (`repairs.py`) | The first `50,000` candidate calls, fewest edits first, those that fail at some sizes counted too (`_MAX_CANDIDATES_EXAMINED`); mostly a few seconds at the most axes ([Performance](performance.md#repairs)); no axis is added to an operand of `32` (`_gate.MAX_AXES`) | Search stops early and returns repairs proven so far |
 | `_smt.find_minimal_model` | `32` binary-search Z3 queries per minimization pass (`_MAX_MINIMIZE_STEPS`) | Returns smallest model found so far |
 | `dtypes.ufunc_table` / `register_ufunc` | `1` to `4` inputs (`MAX_UFUNC_NIN`, up to $17^4 = 83{,}521$ cells per output) | `ValueError` |
 

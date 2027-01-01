@@ -1,0 +1,1 @@
+`repairs` takes milliseconds, not seconds, where facts bound or equate the names, where a size is a formula, and where a shape has a run of axes: three `broadcast` operands of four names, each at most 4,096, take 1 ms instead of 1.7 s. The repairs and their order are the same, and a search that reaches the limit of 50,000 edited calls gives as many or more.

@@ -262,6 +262,7 @@ The workflow also runs on pull requests that touch packaging files (`src/**`, `p
 | `src/shaperules/indexing.py` | `index`, `slice_length`, `IntArray`, `Mask`, `nonzero`, `flatnonzero`, `argwhere`. |
 | `src/shaperules/layout.py` | Layouts: strides and offsets through the calls that make views, contiguity, `overlap` and `in_place`. |
 | `src/shaperules/repairs.py` | `repairs`: the small edits after which a call is proven. |
+| `src/shaperules/_rows.py` | The filter of `repairs`: the edited calls that fail at some sizes the facts allow. |
 | `src/shaperules/dtypes.py` | Promotion, casting, and the lookups into the tables. |
 | `src/shaperules/_ask_numpy.py` | Asking an installed NumPy what a ufunc returns: the code behind `dtypes.ufunc_table`. |
 | `src/shaperules/_tables.py` | The generated tables of NumPy's ufuncs, reductions and products. |
@@ -294,6 +295,7 @@ The workflow also runs on pull requests that touch packaging files (`src/**`, `p
 | `tests/test_deciding.py` | What `broadcast`, `index` and `reduce` compare, and their answers held on their deciding sets. |
 | `tools/unreached_pieces.py` | The report of the pieces the sizes 0 to 3 never enter. |
 | `tests/test_repairs.py` | Every repair made to real arrays and held against NumPy. |
+| `tests/test_rows.py` | The filter of `repairs`, held against the rules under each library. |
 | `tests/test_dims.py` | Property tests of the size algebra. |
 | `tests/test_dtypes.py` | The exhaustive comparisons of element types. |
 | `tests/test_by_value.py` | Python numbers by value against the library, between the probes of its tables: NumPy, or the one `SHAPERULES_ORACLE` names. |

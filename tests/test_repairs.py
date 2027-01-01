@@ -7,6 +7,7 @@ repair states, and the call must succeed with its result.
 """
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 import sys
@@ -221,6 +222,15 @@ def test_the_edit_that_was_removed_is_found(
     assert any(r.operands == tuple(valid) for r in found) or (found and found[0].edits == ()), (valid, found)
 
 
+@contextlib.contextmanager
+def unfiltered() -> Iterator[None]:
+    """`repairs` asks the rule about every edited call: no operand asks for anything at the one point that is left."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("shaperules._rows.row", lambda *args, **kwargs: {})
+        patch.setattr("shaperules._rows._named", lambda sizes, facts: ([dict.fromkeys(sizes)], True))
+        yield
+
+
 FACTS = st.sampled_from(
     [
         None,
@@ -237,18 +247,13 @@ FACTS = st.sampled_from(
 def test_the_quick_check_drops_no_repair(
     drawn: tuple[str, list[tuple[str, ...]], int | None], facts: sr.Facts | None
 ) -> None:
-    # The check `repairs` makes before asking the rule turns away only calls
-    # the rule would not prove: with it and without it, the repairs are the same.
+    # The points that `repairs` tries before asking the rule turn away only calls
+    # the rule would not prove: with them and without them, the repairs are the same.
     rule, operands, axis = drawn
     shapes = [seen(s) for s in operands]
-    module = sys.modules["shaperules.repairs"]
     quick = sr.repairs(rule, shapes, axis=axis, facts=facts)
-    check = module._never_known
-    module._never_known = lambda *args: False
-    try:
+    with unfiltered():
         slow = sr.repairs(rule, shapes, axis=axis, facts=facts)
-    finally:
-        module._never_known = check
     assert quick == slow
 
 
@@ -504,18 +509,11 @@ def test_edits_in_words() -> None:
 
 
 def test_many_operands_and_lower_bound_facts_pruning_issue_466() -> None:
-    """Issue #466 part 1: lower-bound facts stay unbounded in `_never_known`, and wide joins prune early."""
-    module = sys.modules["shaperules.repairs"]
-
+    """Issue #466 part 1: lower bounds change no repair, and wide joins prune early."""
     x = ("b", "h", "t", "d")
     facts = sr.Facts()
     for name in x:
         facts = facts.at_least(name, 1)
-    assert module._bound_names(facts) == frozenset()
-    assert module._bound_names(sr.Facts().not_equal("b", 3).not_equal("b", "h").multiple_of("d", 4)) == frozenset()
-    assert module._bound_names(sr.Facts().rank_at_least("B", 1)) == frozenset()
-    assert module._bound_names(sr.Facts().at_most("b", 4)) == frozenset({"b"})
-    assert module._bound_names(sr.Facts().equal("b", "2*h")) == frozenset({"b", "h"})
 
     plain = sr.repairs("broadcast", [x] * 3)
     with_facts = sr.repairs("broadcast", [x] * 3, facts=facts)
@@ -543,9 +541,8 @@ def test_many_operands_and_lower_bound_facts_pruning_issue_466() -> None:
         assert sr.repairs(rule, three_broken) == ()
 
 
-def test_pruned_plans_match_unpruned_search_across_facts_and_torch() -> None:
-    """Candidate pruning and `_never_known` give exact parity with unpruned search, including torch `(0,)` drops."""
-    module = sys.modules["shaperules.repairs"]
+def test_points_match_an_unfiltered_search_across_facts_and_torch() -> None:
+    """The points give exact parity with an unfiltered search, including torch `(0,)` drops."""
     fact_cases = [
         None,
         sr.Facts().at_least("b", 1).at_least("n", 1).at_least("d", 1),
@@ -575,13 +572,8 @@ def test_pruned_plans_match_unpruned_search_across_facts_and_torch() -> None:
                     continue
                 api: Any = sr if lib is None else sr.library(lib)
                 quick = api.repairs(rule, operands, facts=facts, axis=axis)
-                orig_nk, orig_pl = module._never_known, module._plans
-                module._never_known = lambda *args: False
-                module._plans = lambda *args: None
-                try:
+                with unfiltered():
                     slow = api.repairs(rule, operands, facts=facts, axis=axis)
-                finally:
-                    module._never_known, module._plans = orig_nk, orig_pl
                 assert quick == slow, (rule, operands, axis, facts, lib)
 
 
@@ -601,6 +593,46 @@ def test_repairs_candidate_budget_bounds_high_rank_search(monkeypatch: pytest.Mo
     # Two rank-12 shapes produce thousands of 2-edit pairs; the lazy generator stops at the budget.
     a = tuple(f"a{i}" for i in range(12))
     b = tuple(f"b{i}" for i in range(12))
-    assert sr.repairs(sr.broadcast, [a, b]) == ()
+    with unfiltered():
+        assert sr.repairs(sr.broadcast, [a, b]) == ()
     assert examined == 500
+    # A point breaks each of them: none is given to the rule.
+    examined = 0
+    assert sr.repairs(sr.broadcast, [a, b]) == ()
+    assert examined == 0
 
+
+def test_calls_that_a_point_breaks_count_towards_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 16 names and 16 ones each make about a million pairs of edits, and most of the first ones fail: a budget of only
+    # those that do not would let 50,000 of them through to be proven.
+    names = [tuple(f"{letter}{i}" for i in range(16)) for letter in "ab"]
+    ones = (1,) * 16
+    assert 723 <= len(sr.repairs(sr.broadcast, [(*names[0], *ones), (*ones, *names[1])])) < 1000
+    # The budget keeps no repair back that the first calls of an unfiltered search give.
+    monkeypatch.setattr(sys.modules["shaperules.repairs"], "_MAX_CANDIDATES_EXAMINED", 400)
+    calls: list[tuple[str, list[tuple[Any, ...]]]] = [
+        ("broadcast", [("a", "b", "c", 1, 1, 1), (1, 1, 1, "x", "y", "z")]),
+        ("broadcast", [("a", "b", 1, 1), (1, 1, "x", "y"), (1, 1, 1, 1)]),
+        ("matmul", [("a", 1, "n", "k"), (1, "b", "k", "m")]),
+        ("stack", [("a", "b", 1, 1), ("a", 1, "b", 1)]),
+    ]
+    for rule, operands in calls:
+        quick = sr.repairs(rule, operands)
+        with unfiltered():
+            slow = sr.repairs(rule, operands)
+        assert slow and set(slow) <= set(quick), (rule, operands)
+    # The pairs of edits of a `matmul` come before the edits with the operands exchanged, and use the budget up.
+    exchanged = []
+    for budget in (400, 60):
+        monkeypatch.setattr(sys.modules["shaperules.repairs"], "_MAX_CANDIDATES_EXAMINED", budget)
+        found = sr.repairs("matmul", [("x", "n", "k"), ("x", "m", "n")])
+        exchanged.append(sum(len(repair.edits) == 2 and repair.edits[1].kind == "exchange" for repair in found))
+    assert exchanged == [4, 0]
+
+
+def test_three_operands_that_are_mostly_ones_are_bounded_too() -> None:
+    # Nearly every pair of edits leaves a clash with the third operand: were they not counted, 14,982 repairs would be
+    # proven. Before the points it was 1,151.
+    names = [tuple(f"{letter}{i}" for i in range(8)) for letter in "abc"]
+    operands = [(1,) * (12 * i) + names[i] + (1,) * (24 - 12 * i) for i in range(3)]
+    assert 1151 <= len(sr.repairs(sr.broadcast, operands)) < 2000
