@@ -101,6 +101,8 @@ class OpaqueKind(StrEnum):
     SUB_OVERFLOW = "sub_overflow"
     MUL_OVERFLOW = "mul_overflow"
     POW_OVERFLOW = "pow_overflow"
+    DIVMOD_OVERFLOW = "divmod_overflow"
+    WORK_OVERFLOW = "work_overflow"
     DIFF_OVERFLOW = "diff_overflow"
     NONCONST_IDIV = "nonconst_idiv"
     NONCONST_MOD = "nonconst_mod"
@@ -132,6 +134,18 @@ class SmtStatus(StrEnum):
 
 
 _MAX_POLY_TERMS = 512
+# Largest exponent that is expanded.
+_MAX_EXPONENT = 16
+# Limits of `_PolyBuilder`, which keeps a larger term opaque. The queries in `benchmarks/` need the degree 16,
+# coefficients of 257 bits and 16 nested divisions.
+# Highest degree. A monomial has one entry per degree, and a chain of squared names doubles it at every step.
+_MAX_DEGREE = 4_096
+# Longest coefficient, in bits.
+_MAX_COEFF_BITS = 100_000
+# Most divisions inside each other. The functions on polynomials recurse once per division.
+_MAX_NESTED_DIVISIONS = 64
+# Atoms that one builder may read while it adds, multiplies and divides. Most take a fraction of a microsecond.
+_MAX_BUILD_ATOMS = 2_000_000
 
 _FLIP_OP: Mapping[RelOp, RelOp] = {
     RelOp.EQ: RelOp.EQ,
@@ -197,15 +211,19 @@ class OpaqueAtom:
 
     Attributes:
         kind: Categorized reason the subtree was kept opaque.
-        repr_str: S-expression rendering of the underlying Z3 AST node.
+        repr_str: S-expression rendering of the underlying Z3 AST node. It gives a stable order, but it does not
+            identify the node: the names `n m` and `|n m|` print alike.
         var_names: Sorted tuple of uninterpreted variable names inside the subtree.
         nonlinear: Whether the opaque subtree contains nonlinear arithmetic.
+        node_id: Z3 id of the node. Two terms of one context are equal exactly when their ids are, as long as both
+            exist, and `_PolyBuilder` keeps every term that it reads.
     """
 
     kind: OpaqueKind
     repr_str: str
     var_names: tuple[str, ...]
     nonlinear: bool
+    node_id: int = 0
 
 
 Atom = VarAtom | FloorAtom | ModAtom | OpaqueAtom
@@ -365,7 +383,7 @@ def _atom_sort_key(atom: Atom) -> tuple[int, Any, Any]:
         return (1, atom.div, tuple((tuple(_atom_sort_key(a) for a in m), c) for m, c in atom.inner))
     if isinstance(atom, ModAtom):
         return (2, atom.mod, tuple((tuple(_atom_sort_key(a) for a in m), c) for m, c in atom.inner))
-    return (3, atom.kind, atom.repr_str)
+    return (3, atom.kind, (atom.repr_str, atom.node_id))
 
 
 def _poly_vars(poly: Poly, out: set[VarAtom]) -> None:
@@ -477,6 +495,51 @@ def _scan_poly_divmod(poly: Poly) -> tuple[bool, bool, bool, bool]:
                 nl_floor = nl_floor or nlf
                 nl_mod = nl_mod or nlm
     return has_floor, has_mod, nl_floor, nl_mod
+
+
+@dataclass(frozen=True)
+class _Extent:
+    """Size of a polynomial, floors and mods included.
+
+    Attributes:
+        degree: Length of the longest monomial.
+        coeff_bits: Length of the longest coefficient, in bits.
+        atoms: Number of monomials and atoms. A dividend counts as often as its floor or mod occurs, since the
+            functions on polynomials read it as often.
+        nesting: Largest number of floors and mods inside each other.
+    """
+
+    degree: int
+    coeff_bits: int
+    atoms: int
+    nesting: int
+
+
+def _extent(poly: Poly) -> _Extent:
+    """Measure a polynomial.
+
+    Args:
+        poly: The polynomial.
+
+    Returns:
+        Its size. The count of the atoms, and with it the nesting, stops above `_MAX_BUILD_ATOMS`.
+    """
+    atoms = nesting = 0
+    stack: list[tuple[Iterable[Monomial], int]] = [(poly, 0)]
+    while stack and atoms <= _MAX_BUILD_ATOMS:
+        monomials, level = stack.pop()
+        nesting = max(nesting, level)
+        for mono in monomials:
+            atoms += 1 + len(mono)
+            for atom in mono:
+                if isinstance(atom, (FloorAtom, ModAtom)):
+                    stack.append(([inner for inner, _ in atom.inner], level + 1))
+    return _Extent(
+        degree=max(map(len, poly), default=0),
+        coeff_bits=max(map(int.bit_length, poly.values()), default=0),
+        atoms=atoms,
+        nesting=nesting,
+    )
 
 
 def _poly_has_power_gt1(poly: Poly) -> bool:
@@ -705,7 +768,8 @@ def _ast_has_nonlinear_mul(expr: Any, z3: Any) -> bool:
         if nid in seen:
             continue
         seen.add(nid)
-        kind = node.decl().kind()
+        # A quantifier, or a name that it binds, can occur in the condition of an `If`.
+        kind = node.decl().kind() if z3.is_app(node) else None
         if kind == z3.Z3_OP_MUL:
             non_const = sum(1 for ch in node.children() if not z3.is_int_value(ch))
             if non_const >= 2:
@@ -714,6 +778,25 @@ def _ast_has_nonlinear_mul(expr: Any, z3: Any) -> bool:
             return True
         stack.extend(node.children())
     return False
+
+
+def _int_value(numeral: Any, z3: Any) -> int:
+    """Read an integer numeral of any length.
+
+    Args:
+        numeral: Z3 integer numeral.
+        z3: Loaded `z3` module.
+
+    Returns:
+        Its value.
+    """
+    try:
+        return int(numeral.as_long())
+    except ValueError:
+        # Python refuses decimal numbers of more than 4,300 digits, but no binary ones. Z3 writes no negative ones.
+        if numeral.as_string().startswith("-"):
+            return -_int_value(z3.simplify(-numeral), z3)
+        return int(numeral.as_binary_string(), 2)
 
 
 def _reaches_var(expr: Any, target: str, split_defs: Mapping[str, Any], z3: Any) -> bool:
@@ -750,6 +833,9 @@ def _extract_product_splits(assertions: Sequence[Any], z3: Any) -> tuple[dict[st
     Applies an occurs check across existing `split_defs` before accepting a definition:
     an equality is accepted only when its defining side does not reach the `p:k` name,
     ensuring acyclic, semantics-preserving substitution regardless of assertion order.
+    Only an integer name has a definition here. A conjunction that occurs twice is
+    flattened once, since the second copy adds nothing: shared conjunctions would
+    otherwise double the work at every level.
 
     Args:
         assertions: Top-level Z3 boolean assertions submitted to the solver.
@@ -762,36 +848,47 @@ def _extract_product_splits(assertions: Sequence[Any], z3: Any) -> tuple[dict[st
     """
     flat: list[Any] = []
     stack = list(reversed(assertions))
+    seen: set[int] = set()
     while stack:
         node = stack.pop()
-        if node.decl().kind() == z3.Z3_OP_AND:
-            stack.extend(reversed(node.children()))
-        else:
+        if not z3.is_app(node) or node.decl().kind() != z3.Z3_OP_AND:
             flat.append(node)
+        elif node.get_id() not in seen:
+            seen.add(node.get_id())
+            stack.extend(reversed(node.children()))
 
     split_defs: dict[str, Any] = {}
     remaining: list[Any] = []
+    # Names in the definitions so far. A path from a definition to another name ends with one that uses that name.
+    used: set[str] = set()
+
+    def define(name_node: Any, term: Any) -> bool:
+        """Take `name_node == term` as a definition if it can be one.
+
+        Args:
+            name_node: Side of an equality that may be a `p:k` name.
+            term: The other side.
+
+        Returns:
+            `True` if the definition was added to `split_defs`.
+        """
+        if not z3.is_int(name_node) or not z3.is_const(name_node):
+            return False
+        name = name_node.decl().name()
+        if name_node.decl().kind() != z3.Z3_OP_UNINTERPRETED or not name.startswith("p:") or name in split_defs:
+            return False
+        names = _collect_ast_vars(term, z3)
+        if name in names or (name in used and _reaches_var(term, name, split_defs, z3)):
+            return False
+        used.update(names)
+        split_defs[name] = term
+        return True
+
     for a in flat:
-        if a.decl().kind() == z3.Z3_OP_EQ:
+        if z3.is_eq(a):
             lhs, rhs = a.children()
-            if z3.is_const(lhs) and lhs.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-                lname = lhs.decl().name()
-                if (
-                    lname.startswith("p:")
-                    and lname not in split_defs
-                    and not _reaches_var(rhs, lname, split_defs, z3)
-                ):
-                    split_defs[lname] = rhs
-                    continue
-            if z3.is_const(rhs) and rhs.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-                rname = rhs.decl().name()
-                if (
-                    rname.startswith("p:")
-                    and rname not in split_defs
-                    and not _reaches_var(lhs, rname, split_defs, z3)
-                ):
-                    split_defs[rname] = lhs
-                    continue
+            if define(lhs, rhs) or define(rhs, lhs):
+                continue
         remaining.append(a)
     return split_defs, remaining
 
@@ -807,7 +904,9 @@ class _PolyBuilder:
         nonlinear_in_floor: Whether any constant-divisor `idiv` had a nonlinear dividend.
         nonlinear_in_mod: Whether any constant-divisor `mod` had a nonlinear dividend.
         nonconst_divmod: Whether any `idiv`, `mod`, or `rem` had a non-constant divisor.
-        poly_overflow: Whether polynomial expansion exceeded `_MAX_POLY_TERMS`.
+        poly_overflow: Whether a term was kept opaque because of its size: more than `_MAX_POLY_TERMS` terms,
+            a degree above `_MAX_DEGREE`, a coefficient of more than `_MAX_COEFF_BITS` bits, more than
+            `_MAX_NESTED_DIVISIONS` divisions inside each other, or more than `_MAX_BUILD_ATOMS` atoms read.
     """
 
     def __init__(self, z3: Any, split_defs: Mapping[str, Any]) -> None:
@@ -820,7 +919,10 @@ class _PolyBuilder:
         self.z3 = z3
         self.split_defs = split_defs
         self._cache: dict[int, Poly] = {}
+        # Z3 gives the id of a dead term to a new one, so the terms behind the ids of the cache are kept.
+        self._alive: list[Any] = []
         self._inlining: set[str] = set()
+        self._atoms_read = 0
         self.has_floor = False
         self.has_mod = False
         self.nonlinear_in_floor = False
@@ -837,13 +939,160 @@ class _PolyBuilder:
         Returns:
             Canonical `Poly` representation of `expr`.
         """
-        nid = expr.get_id()
-        cached = self._cache.get(nid)
+        cached = self._cache.get(expr.get_id())
         if cached is not None:
             return cached
-        res = self._build_uncached(expr)
-        self._cache[nid] = res
-        return res
+        self._alive.append(expr)
+        # The parts of a term come first, from an explicit stack: `_build_uncached` finds them in the cache, and the
+        # depth of a term does not matter.
+        stack = [expr]
+        opened: set[int] = set()
+        while stack:
+            node = stack[-1]
+            nid = node.get_id()
+            if self._atoms_read > _MAX_BUILD_ATOMS and (len(stack) > 1 or expr.num_args()):
+                # Every further operation would fail, and describing each node costs the size of its term.
+                self._cache[expr.get_id()] = self._overflow(OpaqueKind.WORK_OVERFLOW, expr)
+                break
+            if nid not in self._cache:
+                if nid not in opened:
+                    opened.add(nid)
+                    missing = [part for part in self._parts(node) if part.get_id() not in self._cache]
+                    if missing:
+                        stack.extend(reversed(missing))
+                        continue
+                self._cache[nid] = self._build_uncached(node)
+            stack.pop()
+        return self._cache[expr.get_id()]
+
+    def _parts(self, expr: Any) -> Sequence[Any]:
+        """List the terms that `_build_uncached` asks for.
+
+        Args:
+            expr: Z3 integer AST node.
+
+        Returns:
+            Its operands, or the definition of a `p:k` name.
+        """
+        z3 = self.z3
+        children: Sequence[Any] = expr.children()
+        if not children:
+            if not self.split_defs or expr.decl().kind() != z3.Z3_OP_UNINTERPRETED:
+                return ()
+            name = expr.decl().name()
+            return (self.split_defs[name],) if name in self.split_defs and name not in self._inlining else ()
+        kind = expr.decl().kind()
+        if kind in (z3.Z3_OP_ADD, z3.Z3_OP_MUL, z3.Z3_OP_SUB, z3.Z3_OP_UMINUS):
+            return children
+        if kind in (z3.Z3_OP_IDIV, z3.Z3_OP_MOD, z3.Z3_OP_POWER) and self._constant(kind, children[1]) is not None:
+            return children[:1]
+        return ()
+
+    def _read(self, atoms: int) -> bool:
+        """Count the atoms that an operation reads.
+
+        Args:
+            atoms: Their number, or an upper bound.
+
+        Returns:
+            Whether the builder may still read them.
+        """
+        self._atoms_read += atoms
+        return self._atoms_read <= _MAX_BUILD_ATOMS
+
+    def _sum(self, a: Poly, b: Poly, sign: int) -> Poly | None:
+        """Compute `a + sign * b`.
+
+        Args:
+            a: Left-hand polynomial operand.
+            b: Right-hand polynomial operand.
+            sign: `+1` or `-1`.
+
+        Returns:
+            The polynomial, or `None` when it has too many terms or the builder has read too many atoms.
+        """
+        return _poly_add(a, b, sign) if self._read(_extent(b).atoms) else None
+
+    def _product(self, a: Poly, b: Poly) -> Poly | None:
+        """Compute `a * b`, unless a monomial or a coefficient could get too long.
+
+        The check comes before the product is written out. Degrees add up exactly, since the parts of the highest
+        degree of two integer polynomials have a product that is not 0.
+
+        Args:
+            a: Left-hand polynomial factor.
+            b: Right-hand polynomial factor.
+
+        Returns:
+            The polynomial, or `None` when it is too large or the builder has read too many atoms.
+        """
+        if not a or not b:
+            return {}
+        left, right = _extent(a), _extent(b)
+        bits = left.coeff_bits + right.coeff_bits
+        if left.degree + right.degree > _MAX_DEGREE or bits > _MAX_COEFF_BITS:
+            return None
+        # A product of long numbers takes the time of an atom for every 64 bits.
+        atoms = len(b) * left.atoms + len(a) * right.atoms + len(a) * len(b) * (bits // 64)
+        return _poly_mul(a, b) if self._read(atoms) else None
+
+    def _overflow(self, kind: OpaqueKind, expr: Any) -> Poly:
+        """Keep a term opaque because of its size.
+
+        Args:
+            kind: The operation that got too large.
+            expr: Z3 integer AST node.
+
+        Returns:
+            Single-term polynomial of an `OpaqueAtom`.
+        """
+        self.poly_overflow = True
+        return self._opaque(kind, expr, nonlinear=True)
+
+    def _checked_sum(self, kind: OpaqueKind, expr: Any, total: Poly) -> Poly:
+        """Keep a sum opaque when one of its coefficients is too long.
+
+        Args:
+            kind: Reason for an opaque sum.
+            expr: Z3 integer AST node of the sum.
+            total: Its polynomial.
+
+        Returns:
+            The polynomial, or that of an `OpaqueAtom`.
+        """
+        too_long = any(coeff.bit_length() > _MAX_COEFF_BITS for coeff in total.values())
+        return self._overflow(kind, expr) if too_long else total
+
+    def _can_divide(self, dividend: Poly) -> bool:
+        """Check that a floor or mod of a polynomial does not get too large.
+
+        Args:
+            dividend: The polynomial.
+
+        Returns:
+            Whether an atom may be made of it.
+        """
+        extent = _extent(dividend)
+        return self._read(extent.atoms) and extent.nesting < _MAX_NESTED_DIVISIONS
+
+    def _constant(self, kind: int, operand: Any) -> int | None:
+        """Read the second operand of a division or a power that is expanded.
+
+        Args:
+            kind: Kind of the operator.
+            operand: Its second operand.
+
+        Returns:
+            The value, or `None` when the term stays opaque: a divisor that is no positive constant, an exponent
+            that is no constant up to `_MAX_EXPONENT`, or a `rem`.
+        """
+        z3 = self.z3
+        if kind == z3.Z3_OP_REM or not z3.is_int_value(operand):
+            return None
+        value = _int_value(operand, z3)
+        if kind == z3.Z3_OP_POWER:
+            return value if 0 <= value <= _MAX_EXPONENT else None
+        return value if value > 0 else None
 
     def _opaque(self, kind: OpaqueKind, expr: Any, *, nonlinear: bool | None = None) -> Poly:
         """Wrap an unexpanded or non-polynomial Z3 expression as an `OpaqueAtom` polynomial.
@@ -857,10 +1106,10 @@ class _PolyBuilder:
             Single-term polynomial containing the constructed `OpaqueAtom`.
         """
         nl = _ast_has_nonlinear_mul(expr, self.z3) if nonlinear is None else nonlinear
-        return _poly_atom(OpaqueAtom(kind, expr.sexpr(), _collect_ast_vars(expr, self.z3), nl))
+        return _poly_atom(OpaqueAtom(kind, expr.sexpr(), _collect_ast_vars(expr, self.z3), nl, expr.get_id()))
 
     def _build_uncached(self, expr: Any) -> Poly:
-        """Recursively lower one Z3 integer AST node without cache lookup.
+        """Lower one Z3 integer AST node without cache lookup. `build` lowers the terms of `_parts` before.
 
         Args:
             expr: Z3 integer AST node.
@@ -871,7 +1120,7 @@ class _PolyBuilder:
         z3 = self.z3
         kind = expr.decl().kind()
         if kind == z3.Z3_OP_ANUM:
-            return _poly_const(expr.as_long())
+            return _poly_const(_int_value(expr, z3))
         if kind == z3.Z3_OP_UNINTERPRETED and expr.num_args() == 0:
             name = expr.decl().name()
             if name in self.split_defs and name not in self._inlining:
@@ -886,61 +1135,64 @@ class _PolyBuilder:
         if kind == z3.Z3_OP_ADD:
             acc: Poly = {}
             for ch in expr.children():
-                nxt = _poly_add(acc, self.build(ch), 1)
+                nxt = self._sum(acc, self.build(ch), 1)
                 if nxt is None:
-                    self.poly_overflow = True
-                    return self._opaque(OpaqueKind.ADD_OVERFLOW, expr, nonlinear=True)
+                    return self._overflow(OpaqueKind.ADD_OVERFLOW, expr)
                 acc = nxt
-            return acc
+            return self._checked_sum(OpaqueKind.ADD_OVERFLOW, expr, acc)
         if kind == z3.Z3_OP_SUB:
             children = expr.children()
             acc = self.build(children[0])
             for ch in children[1:]:
-                nxt = _poly_add(acc, self.build(ch), -1)
+                nxt = self._sum(acc, self.build(ch), -1)
                 if nxt is None:
-                    self.poly_overflow = True
-                    return self._opaque(OpaqueKind.SUB_OVERFLOW, expr, nonlinear=True)
+                    return self._overflow(OpaqueKind.SUB_OVERFLOW, expr)
                 acc = nxt
-            return acc
+            return self._checked_sum(OpaqueKind.SUB_OVERFLOW, expr, acc)
         if kind == z3.Z3_OP_MUL:
             acc = _poly_const(1)
             for ch in expr.children():
-                nxt = _poly_mul(acc, self.build(ch))
+                nxt = self._product(acc, self.build(ch))
                 if nxt is None:
-                    self.poly_overflow = True
-                    return self._opaque(OpaqueKind.MUL_OVERFLOW, expr, nonlinear=True)
+                    return self._overflow(OpaqueKind.MUL_OVERFLOW, expr)
                 acc = nxt
             return acc
         if kind == z3.Z3_OP_IDIV:
             self.has_floor = True
             lhs, rhs = expr.children()
-            if z3.is_int_value(rhs) and rhs.as_long() > 0:
+            divisor = self._constant(kind, rhs)
+            if divisor is not None:
                 inner = self.build(lhs)
+                if not self._can_divide(inner):
+                    return self._overflow(OpaqueKind.DIVMOD_OVERFLOW, expr)
                 if not _is_linear_poly(inner):
                     self.nonlinear_in_floor = True
-                return _poly_atom(FloorAtom(_poly_freeze(inner), rhs.as_long()))
+                return _poly_atom(FloorAtom(_poly_freeze(inner), divisor))
             self.nonconst_divmod = True
             return self._opaque(OpaqueKind.NONCONST_IDIV, expr, nonlinear=True)
         if kind in (z3.Z3_OP_MOD, z3.Z3_OP_REM):
             self.has_mod = True
             lhs, rhs = expr.children()
-            if kind == z3.Z3_OP_MOD and z3.is_int_value(rhs) and rhs.as_long() > 0:
+            divisor = self._constant(kind, rhs)
+            if divisor is not None:
                 inner = self.build(lhs)
+                if not self._can_divide(inner):
+                    return self._overflow(OpaqueKind.DIVMOD_OVERFLOW, expr)
                 if not _is_linear_poly(inner):
                     self.nonlinear_in_mod = True
-                return _poly_atom(ModAtom(_poly_freeze(inner), rhs.as_long()))
+                return _poly_atom(ModAtom(_poly_freeze(inner), divisor))
             self.nonconst_divmod = True
             return self._opaque(OpaqueKind.NONCONST_MOD, expr, nonlinear=True)
         if kind == z3.Z3_OP_POWER:
             base, exp = expr.children()
-            if z3.is_int_value(exp) and 0 <= exp.as_long() <= 16:
+            exponent = self._constant(kind, exp)
+            if exponent is not None:
                 acc = _poly_const(1)
                 bp = self.build(base)
-                for _ in range(exp.as_long()):
-                    nxt = _poly_mul(acc, bp)
+                for _ in range(exponent):
+                    nxt = self._product(acc, bp)
                     if nxt is None:
-                        self.poly_overflow = True
-                        return self._opaque(OpaqueKind.POW_OVERFLOW, expr, nonlinear=True)
+                        return self._overflow(OpaqueKind.POW_OVERFLOW, expr)
                     acc = nxt
                 return acc
             return self._opaque(OpaqueKind.POWER, expr, nonlinear=True)
@@ -1482,6 +1734,20 @@ class Classification:
         }
 
 
+def _difference_overflow(comparison: Any, z3: Any) -> OpaqueAtom:
+    """Stand for the difference of two sides that has too many terms.
+
+    Args:
+        comparison: Z3 comparison of the two sides.
+        z3: Loaded `z3` module.
+
+    Returns:
+        Opaque atom of the comparison.
+    """
+    names = _collect_ast_vars(comparison, z3)
+    return OpaqueAtom(OpaqueKind.DIFF_OVERFLOW, comparison.sexpr(), names, True, comparison.get_id())
+
+
 def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Classification:
     """Classify a sequence of Z3 boolean assertions into a syntactic fragment.
 
@@ -1521,6 +1787,10 @@ def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Cla
     stack: list[tuple[Any, bool, bool]] = [(a, False, True) for a in reversed(remaining)]
     while stack:
         node, neg, top = stack.pop()
+        if not z3.is_app(node):
+            # A quantifier.
+            unknown_bool_ops = True
+            continue
         kind = node.decl().kind()
 
         if kind in (z3.Z3_OP_TRUE, z3.Z3_OP_FALSE):
@@ -1569,9 +1839,7 @@ def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Cla
                 diff = _poly_add(lp, rp, -1)
                 if diff is None:
                     builder.poly_overflow = True
-                    diff = _poly_atom(
-                        OpaqueAtom(OpaqueKind.DIFF_OVERFLOW, node.sexpr(), _collect_ast_vars(node, z3), True)
-                    )
+                    diff = _poly_atom(_difference_overflow(node, z3))
                 atoms.append(_classify_atom(diff, op, is_top_level=top))
             else:
                 if neg:
@@ -1584,11 +1852,7 @@ def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Cla
                         diff = _poly_add(lp, rp, -1)
                         if diff is None:
                             builder.poly_overflow = True
-                            diff = _poly_atom(
-                                OpaqueAtom(
-                                    OpaqueKind.DIFF_OVERFLOW, node.sexpr(), _collect_ast_vars(node, z3), True
-                                )
-                            )
+                            diff = _poly_atom(_difference_overflow(node, z3))
                         atoms.append(_classify_atom(diff, pair_op, is_top_level=(top and not neg)))
             continue
         if kind in rel_ops:
@@ -1605,9 +1869,7 @@ def classify_assertions(assertions: Sequence[Any], z3: Any | None = None) -> Cla
             diff = _poly_add(lp, rp, -1)
             if diff is None:
                 builder.poly_overflow = True
-                diff = _poly_atom(
-                    OpaqueAtom(OpaqueKind.DIFF_OVERFLOW, node.sexpr(), _collect_ast_vars(node, z3), True)
-                )
+                diff = _poly_atom(_difference_overflow(node, z3))
             atoms.append(_classify_atom(diff, op, is_top_level=top))
             continue
 
