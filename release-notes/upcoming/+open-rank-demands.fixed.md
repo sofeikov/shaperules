@@ -1,0 +1,1 @@
+`repair_graph` no longer loses the sizes a later step asks for where that step leaves the number of axes open: a wrong `reshape` before `swapaxes`, `moveaxis`, `expand_dims`, `index`, `repeat` or `diff` is mended as one before `transpose` is. Some chains get further adapters, which can come before those listed until now.
