@@ -127,7 +127,7 @@ def _flat(size: int) -> Chain:
 def test_a_computed_size_past_the_limit_hides_no_repair(library: str) -> None:
     small, big = (_texts(_checked(_flat(size), library=library)) for size in (10**3, BIG))
     assert big == small
-    assert len(big) == 2
+    assert big[:2] == ["node 1 (expand_dims): axis 5 -> 0", "node 1 (expand_dims): axis 5 -> 1"]
 
 
 @pytest.mark.parametrize("max_edits", [1, 2])

@@ -137,7 +137,7 @@ where `view_class` orders `Known(True)` (0), `Unknown` (1), `Known(False)` (2), 
 
 ## 3. Bidirectional abstract interpretation (`repair_graph`)
 
-Whole-DAG shape repair runs bidirectional abstract interpretation on a `Chain`. A forward pass computes proven shapes on valid prefixes and unaffected branches. A backward pass propagates **shape demands** (weakest shape preconditions) from `expect` and failing nodes across a bounded meet-semilattice $(\mathcal{L}, \sqsubseteq, \sqcap, \top, \bot)$, letting local algebraic solvers repair any node or edge in the DAG.
+Whole-DAG shape repair runs bidirectional abstract interpretation on a `Chain`. A forward pass computes proven shapes on valid prefixes and unaffected branches. A backward pass propagates **shape demands** (weakest shape preconditions) from `expect` and failing nodes across a bounded meet-semilattice $(\mathcal{L}, \sqsubseteq, \sqcap, \top, \bot)$, letting local algebraic solvers repair any node or edge in the DAG. The edit after which the chain runs needs no demand: it is found by walking the suspect step forward with holes in its argument ([Sketches](#33-sketches-steps-with-holes)).
 
 ### 3.1 The shape-demand meet-semilattice
 
@@ -182,16 +182,43 @@ A join of ranks reaches `concatenate` and `stack` as one demand per rank. Where 
 | **Contractions** | `matmul`, `dot`, `inner`, `tensordot`, `vecdot`, `outer` | Fix contracted axis to sibling size, slice free axes, invert batch dims | Exchange operands (`matmul`, `dot`, `inner`, `tensordot`) or solve `axes` |
 | **Projections & injections** | `reduce`, `reduce_shape`, `arg_reduce`, `squeeze`, `expand_dims`, `index` | Invert rule axis map: $\top_{\text{slot}}$ or `AtLeast(1)` at dropped axes, `Exact(1)` at squeezed axes | DP subsequence alignment in $O(\lvert S_{\text{in}} \rvert \cdot \lvert D_{\text{out}} \rvert)$; toggles `keepdims`, solves `axis`, swaps `i` $\leftrightarrow$ `slice(i, i+1)` / `None` |
 | **Volume-preserving** | `reshape`, `ravel` | Push `Numel(vol(D_out))` when all slots are `Exact` | Solve `newshape` directly using `exact_div` or one `-1`, then axis permutations |
-| **Affine / additive axes** | `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`, `diff`, `pad`, `tile`, `repeat` | Exact match off-axis (meeting known siblings first); exact inverse on `axis` | Match off-axis dims to solve `axis` in $O(r)$; solve single-axis `pad_width` or `repeats` |
-| **Shape-preserving** | `cumulative`, `partition`, `argpartition`, `like`, `searchsorted` | Identity $D_{\text{in}} = D_{\text{out}}$ (`Numel(t_0)` when `axis=None`) | Solve `axis` / `kth` bounds when out of range |
+| **Affine / additive axes** | `concatenate`, `stack`, `hstack`, `vstack`, `dstack`, `column_stack`, `diff`, `pad`, `tile`, `repeat` | Exact match off-axis (meeting known siblings first); exact inverse on `axis` | For `concatenate` and `stack`, match off-axis dims to solve `axis` in $O(r)$; none for the others, whose arguments only a sketch gives |
+| **Shape-preserving** | `cumulative`, `partition`, `argpartition`, `like`, `searchsorted` | Identity $D_{\text{in}} = D_{\text{out}}$ (`Numel(t_0)` when `axis=None`) | None: a sketch lists `axis` and `kth` |
 
-### 3.3 Blame propagation, drafts, and guarded repairs
+### 3.3 Sketches: steps with holes
+
+A demand says what the rest of the chain asks of a step, and it loses whatever a later step leaves open: `concatenate` says nothing about the size of its axis, so no demand tells that a class token needs a 1 there. A **sketch** (`src/shaperules/_sketch.py`) asks nothing backward. It is the suspect step with something else in its argument, walked forward through the steps that read it. What may stand in an argument depends on what the argument is, never on the rule (`SORTS`), so one table of parameter names covers every rule, among them `pad`, `tile`, `repeat`, `diff`, `cumulative` and `partition`, which have no local solver.
+
+**Finite arguments** (axes, orders of axes, flags, keys, `diff.n`, `kth`) are listed: each other value they can have, axes counted from the end where you count so, up to one new axis more than you wrote, and for a key those one item away from yours or with a `None` moved. Every one listed is run. A step without an argument it needs is left to the local solvers.
+
+**Sizes, repetitions and widths** (`newshape`, `target`, `reps`, `repeats`, `pad_width`) get a hole for each number, a fresh name $h_0, \dots, h_{m-1}$. As a step may give a result of another rank, one sketch is made for each rank in the chain and for those near the number of sizes written, where the demand on the step allows that rank. Then:
+
+1. *Walk.* The chain from that step on is walked as `requires` walks it, under *generic* facts: yours, and every name at 2 or more where they allow it. This leaves out the paths that hold only at sizes 0 and 1. Each path that reaches the end holds under a condition over the holes.
+2. *Solve.* The equations of the condition are solved one hole at a time: an equation with one hole left gives it, to the first power and by exact division, or fails. An equation that several holes share, such as the element count of a `reshape`, gives one of them, each in turn, once the others take a **hint**: the sizes you wrote laid over the holes in their order, the widths as `pad` reads them, or the sizes of the operand. So where a later `reshape` joins several axes of a `pad` with more than one wrong width, the equation holds all of them, and the widths meant may not be found.
+3. *Prove.* Each solution is a candidate and no more. It is run forward under your own facts, not the generic ones, as every other edit is.
+
+For `reshape(q, (B, T, H))` before `transpose` and a `matmul` with `(B, H, D, S)`, the sketch of rank 4 is `(#0, #1, #2, #3)`. The walk asks `#2 == H`, `#3 == D`, `#0 == B` and `#0*#1*#2*#3 == B*T*H*D`, and these give `(B, T, H, D)`.
+
+Solutions for sizes, repetitions and widths are kept up to one changed entry more than the nearest that is proven (`SLACK`). An edit farther from your call than that is not listed. Two choices keep to what a user means: a `-1` you wrote in `newshape` stays where the rule proves the shape with one, and no width is proposed that may be negative, which torch would take as a cut, unless one of yours may be.
+
+Only a step that the failure depends on is sketched. A `reshape` or `broadcast_to` that asks for every size gives them whatever it reads, so an edit that reaches the failing step only through such a step changes nothing there. That keeps long chains cheap: with 255 steps that reshape to and fro, only the last one is walked.
+
+A sketch gives only an edit after which the chain runs. The demands and local solvers of the last section still give the edits that need another one after them, those that run only under a guard, and all edits of a step for which no sketch is proven. Where one is, the solvers' own proven edits of that step are not listed, whatever `max_edits` is. A chain past a limit of the sketches ([Caps](#5-complexity-and-deterministic-caps)) is so left with the solvers' repairs, not with none.
+
+The table counts, over the 11 programs of `tests/test_sketch.py` with each argument broken in every way listed there, how often the original step is among the repairs without adapters:
+
+| | Broken chains | Any repair, demands only | Original listed, demands only | Original first, demands only | Any repair, with sketches | Original listed, with sketches | Original first, with sketches |
+|---|---|---|---|---|---|---|---|
+| No `expect` | 129 | 77 | 62 | 52 | 129 | 129 | 107 |
+| With `expect` | 146 | 110 | 109 | 104 | 146 | 146 | 135 |
+
+### 3.4 Blame propagation, drafts, and guarded repairs
 
 Given a `Chain`, optional `expect`, and facts $F$:
 
 1. **Forward and reverse passes:** Evaluate steps topologically to record `Known` shapes and the first failing index $f_{\text{fail}}$ (plus shapes of steps independent of $v_{f_{\text{fail}}}$). Seed $D_{v_{n-1}}$ from `expect` (expanding runs up to one more than the chain's max rank plus a `Suffix` tail) and local precondition demands at $v_{f_{\text{fail}}}$. Walk backward combining consumer demands with $\sqcap$ and pruning on $\bot$.
 2. **Diamond self-interference:** When node $v$ feeds two or more operands of a downstream node $w$, `_has_self_interference` relaxes $w$'s adjoint to a sibling-free over-approximation for the node demand while keeping the sibling known for single-edge adapter demands.
-3. **Unified draft search (`max_edits >= 1`):** Edits reference the user's original step indices through immutable drafts (virtual edge adapters never renumber steps). A single best-first loop expands drafts up to `max_edits` and `max_states`, replacing any non-minimal repair by its smallest proven subset and deduplicating equivalent normalized calls.
+3. **Unified draft search (`max_edits >= 1`):** Edits reference the user's original step indices through immutable drafts (virtual edge adapters never renumber steps). A single best-first loop expands drafts up to `max_edits` and `max_states`, replacing any non-minimal repair by its smallest proven subset and deduplicating equivalent normalized calls. Each step up to the first one that fails gets the edits its sketches give, then those of the local solvers where they are needed. Once some draft is proven, the drafts with an edit already get no sketches, since a walk costs more than a demand.
 4. **What a draft is, and how it runs:** A draft is the tuple of steps that differ from the user's chain, and its run holds only the shapes that differ from that chain's. Let $c$ be the shapes that the steps up to $i$ have in a draft and not in the user's chain, cut to those that a step after $i$ reads (the last step is read by `expect`). A rule's answer depends only on the call and on the shapes it reads, so two drafts with the same $(i, c)$ and no edit after $i$ go on alike: same shapes, same first failure, same standing. `_Search.run` looks up how the chain goes on by that pair, once for each edited step, and `_Search.follow` finds it by asking again only the steps that read a changed shape, and those the user's chain fails on. No run is kept for a draft. The walks of guarded repairs are shared in the same way.
 5. **Edge-adapter insertion (`EdgeEdit`, `allow_insert=True` by default):** Instantiates target shapes solving $D_e$ (from slots and from axis permutations of $S_u$) and runs `synthesize_adapter(S_u, T_e, layout=L_u, facts=facts, prove_view=prove_view)` last—only for the top-ranked repairs until `max_candidates` are found. When `prove_view=True` under NumPy, $L_u$ follows `chains._given_by` using the `no_copy=True` layout rules; when `prove_view=False`, layout tracking is skipped for non-input steps.
 6. **Guarded repairs (`allow_guarded=False` by default):** When `allow_guarded=True`, drafts are walked after the main search (capped by `max_walks`) using `chains._step_paths`, producing one conditional `GraphRepair` per `(guard, step trails)` path while keeping plain proven repairs first in the same order.
@@ -201,6 +228,8 @@ Given a `Chain`, optional `expect`, and facts $F$:
 To avoid the function-vs-module import collision of `shaperules.repairs`, synthesis lives in separate modules:
 
 - `src/shaperules/_demand.py`: `SlotDemand`, `ShapeDemand`, `meet`, backward adjoints, and local solvers for all seven op families.
+- `src/shaperules/_step_edits.py`: the local solvers that `_demand.py` calls for one step.
+- `src/shaperules/_sketch.py`: `Sketch`, the arguments a step may have (`listed`, `sketches`), the solution of the holes (`solved`), and `changed_entries`, the distance between two arguments.
 - `src/shaperules/adapters.py`: `AdapterOp`, `AdapterStep`, `Adapter` (`view`, `guard`, `complete`, `mixes_axes`, `zero_copy`), and `synthesize_adapter`.
 - `src/shaperules/graph.py`: `StepEdit`, `EdgeEdit`, `GraphRepair`, and `repair_graph`.
 - `src/shaperules/__init__.py` and `src/shaperules/_dialect.py`: re-export the public names and expose `Dialect.synthesize_adapter` and `Dialect.repair_graph` delegating to the active library's rules.
@@ -210,10 +239,15 @@ Valid `GraphRepair` results sort deterministically by:
 1. proof class (rules-proven, then path-proven, then conditional);
 2. turn (the first 4 conditional repairs per candidate, then the rest);
 3. fewer edits (`0` first for valid graphs);
-4. `StepEdit` before `EdgeEdit` (sub-ranking `EdgeEdit` by `mixes_axes`, `view` class, and inversions);
-5. input-name preservation in `result`;
-6. minimal node disturbance (fewer lost names, smaller rank change, no extra size-1 axes);
-7. earliest edited step index and canonical edit text.
+4. `StepEdit` before `EdgeEdit`;
+5. edits that keep the shape asked for by `reshape` or `broadcast_to`, then those that keep the axes before those that mix them (`mixes_axes`);
+6. nearness to your call (below);
+7. for an `EdgeEdit`, the `view` class and the inversions;
+8. input-name preservation in `result`;
+9. minimal node disturbance (fewer lost names, smaller rank change, no extra size-1 axes);
+10. earliest edited step index and canonical edit text.
+
+**Nearness.** A fault is a slip, so the call meant is the one closest to the call written. In this order: no axes you gave turned to `None`, which flattens or drops them all; fewer entries of an argument changed, added or left out, where two entries exchanged count as one, and so do all axes put in another order and the two operands exchanged; fewer of the names you wrote left out; and fewer sizes from nowhere, those met nowhere else in the chain or written once more in an argument that has them already. So a class token `(1, D)` becomes `(B, 1, D)`, one entry more, before `(B, D, D)`, and `concatenate` over a wrong axis gets another axis before `None`. An entry added and an entry changed count the same. Where nothing later in the list tells such edits apart, the text decides: for a `reduce` over a wrong axis, `(1, 2)` comes before `2`.
 
 ## 5. Complexity and deterministic caps
 
@@ -226,17 +260,23 @@ Valid `GraphRepair` results sort deterministically by:
 | Proofs of adapters | One per adapter returned | One per candidate | `max_candidates = 64`, plus 128 beyond returned; 4,096-unit view-proof budget |
 | Forward + backward lattice pass | $O(\lvert V \rvert \cdot r_{\max})$ | $O(\lvert V \rvert \cdot r_{\max})$ | One linear pass per state |
 | Local solver (permutation / subsequence) | $O(r^2)$ | Polynomial per listed result | `max_local_solutions = 32` (12 after first edit) |
+| Listed arguments of a sketch | $O(r^2)$ for one or two axes, $O(r)$ keys per item | $O(r!)$ orders, $2^r$ sets of axes | Every order up to 5 axes (`_MAX_ORDERED_RANK`), more by the local solver; every set of 3 axes or more only where there are at most 100 of that length (`_MAX_SETS`), else those with one axis added, left out or changed; 1,024 keys (`_MAX_KEYS`) |
+| Holes of a sketch | One walk per rank tried | Paths double with each hole that may be 1 | The steps nearest to the failure, as long as they and the steps after each of them come to 4,096 in a search (`_MAX_WALKED`); 16 holes for the sizes of a result (`_MAX_RANK`), each taken as 2 or more past 6 (`_MAX_UNIT_HOLES`); 256 paths per walk |
+| Solving a sketch | $O(m \cdot \text{hints})$ | Exponential in the shared equations | 24 ways to lay your sizes over the holes (`_MAX_HINTS`), 2,048 tries (`_MAX_TRIED`), 64 steps kept (`_MAX_SOLUTIONS`) |
 | Adapter targets | $O(r^2)$ | $O(r^2)$ | 256 shapes inspected, 12 kept per kind (8 after first edit) |
 | Search over drafts | $O((b \cdot \lvert V \rvert)^k)$ | Pruned by $\bot$ meets | `max_edits` (default `1`), `max_states = 512`, `max_walks = 256` (32 for $k > 1$) |
 
 A search keeps the edited steps of each draft it meets, the rules' answers by call and operand shapes, up to 1,024 shared answers of each kind (`_MAX_KEPT`: how the chain goes on after an edit, and the paths of a draft), and the shape of every step for each repair it finds. It keeps no shapes for the other drafts, which are most of them. Its memory still has no fixed bound: more steps and more edits make more drafts.
 
-All caps stop deterministically in canonical order. With typical distinct dimensions and $n = \lvert V \rvert$ steps of max rank $r$, single-edit `repair_graph` runs in $O(n r^2 + M n r)$ for $M$ surviving candidates, and `synthesize_adapter` runs in $O(r \cdot \text{terms} + m^2)$ (plus `requires` guard cost only when a reshape is `Unknown`).
+A cap of a sketch ends that sketch only. What it can cost is an edit: a sum over three of ten axes where you wrote one comes from the local solver or not at all, and so does a size that must be 1 in a result of 7 axes or more. Where no edit of a step is proven, the local solvers are asked, so a cap alone does not take a repair they find. By choice rather than by a cap, an index by arrays gets no other key, and a step whose operand has a run of axes gets no other axes from a sketch.
+
+All caps stop deterministically in canonical order. With typical distinct dimensions and $n = \lvert V \rvert$ steps of max rank $r$, single-edit `repair_graph` runs in $O(n r^2 + M n r)$ for $M$ surviving candidates, plus the walks of the sketches: one per rank tried for each step that the failure depends on, over all steps after it, so $O(n^2)$ steps up to the limit above, and `synthesize_adapter` runs in $O(r \cdot \text{terms} + m^2)$ (plus `requires` guard cost only when a reshape is `Unknown`).
 
 ## 6. How it is checked
 
-All three test modules run against NumPy in the standard test suite:
+All four test modules run against NumPy in the standard test suite:
 
 - `tests/test_adapters.py`: Draws symbolic shape pairs, random view chains producing non-trivial `Layout`s, and consistent `Facts`. Checks exact shape `expect`, `np.shares_memory` against `view` and `guard`/`complete`, `mixes_axes` against concrete element positions on `np.arange`, `max_candidates=k` prefix consistency, and permutation invariance.
 - `tests/test_demand.py`: Checks commutativity, associativity, idempotence, and cross-tightening of `meet`, Galois soundness across all seven op families, and independence of each adjoint from the operand's own shape across every library. For demands of open rank, enumerates calls of every axis-mapping rule in every library to hold the property the tail rests on, and checks operands of more and of fewer axes than the ranks asked about.
 - `tests/test_graph_repairs.py`: Executes every returned `GraphRepair` step by step on NumPy arrays (including `allow_guarded=True` chains), verifies that plain repairs come first in the same order, checks mutation completeness for 1- and 2-edit faults, and asserts minimality and non-overlapping edits. It also compares the run of every draft of a search with a plain walk that asks each step in turn, and bounds the number of items a search holds on a 48-step guarded chain.
+- `tests/test_sketch.py`: Checks the arguments listed, the solution of the holes and the ranking. Breaks one argument at a time of 11 programs that between them hold most rules, and asserts that the original step is among the repairs of every one, and first in more than 90% with `expect` and 80% without. A property test breaks random chains, asserts that each has a repair (but for a wrong `pad` with a `reshape` after it, as above), and runs the repairs in NumPy.
