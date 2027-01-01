@@ -17,20 +17,23 @@ This research track asks how far we can push exact, complete decision procedures
 
 - [problem-statement.md](problem-statement.md): Full problem statement, Hilbert's 10th undecidability proof for Presburger + products, why naive bit-blasting fails on multiplicative chains, exact theorem statements for `QF_MDO`, stratified coupling, and Lean 4 Riesz refinement, plus the 5-artifact roadmap.
 - [census-report.md](census-report.md): Complete Artifact 1 empirical report over 18,365 Z3 calls (14,743 unique queries; 7,097 nonlinear) harvested from 1,920 NumPy tests and 67 stress scenarios, including organic vs. synthetic splits, caller-module breakdown, edge-case catalog, 4-tactic Z3 baseline results, and five concrete `.smt2` case studies.
+- [qf-mdo-spec.md](qf-mdo-spec.md): Complete Artifact 2A formal specification and soundness/completeness/termination/small-model-bound proofs for the 3-tier `QF_MDO` decision algorithm (zero-splitting, exact $\Lambda_{\mathbb{Q}}$ log-LP, prime-exponent `QF_LIA` + pure-Skolem fast path, Hilbert basis + coprime-residue rounding) and the factored-product pre-pass, plus five worked traces on real Artifact 1 `.smt2` queries.
 - [benchmarks/README.md](benchmarks/README.md): Guide to the committed `.smt2` benchmark showcase (96 high-signal queries, including all 68 Z3 5.5.0 timeouts) and full machine-readable `benchmarks/summary.json`.
 
 ## Code and tests
 
 - [smt_classifier.py](smt_classifier.py): Z3 AST syntactic fragment classifier (`QF_LIA`, `QF_MDO`, `Stratified_LIA_MDO`, `Layout_Bilinear`, `Mixed_Poly_Single_NL`, `Cyclic_NIA`), orthogonal feature tagger (`disguised_factored_product`, `strict_offset_pm1`, `finite_domain_nl`, `has_power_gt1`, `nonlinear_in_floor`, `nonlinear_in_mod`), and canonical SMT-LIB2 serializer.
 - [smt_census.py](smt_census.py): Non-invasive runtime capture hook over `shaperules._smt` (zero changes to `src/shaperules/`), pytest plugin, 67-scenario nonlinear stress suite, `.smt2` corpus exporter, and kill-safe 4-tactic Z3 benchmarker.
+- [qf_mdo_ir.py](qf_mdo_ir.py): Executable Artifact 2A specification module implementing exact `LogRational` arithmetic, canonical `QF_MDO` IR and Z3 lowering (`lower_to_mdo_ir`), Phase 0 zero/positivity propagation, prime-power divisibility decomposition, certified polynomial factorization (`factor_polynomial`, Rules F1–F3), Dominance Lemma bounds, and exact Lemma 3.2 coprime-residue witness rounding (`compute_rounding_witness`).
 - [../../tests/test_smt_census.py](../../tests/test_smt_census.py): Unit tests for the AST classifier, capture hook, `.smt2` parseability, and Markdown formatting.
+- [../../tests/test_qf_mdo_spec.py](../../tests/test_qf_mdo_spec.py): Unit, Hypothesis property, and benchmark-corpus tests verifying `LogRational`, `lower_to_mdo_ir`, Phase 0 sign propagation, prime-power divisibility decomposition, `factor_polynomial`, Dominance Lemma soundness, and Lemma 3.2 coprime-residue rounding.
 
 ## Artifact status
 
 | Artifact | Scope | Status |
 |---|---|---|
 | Artifact 1 | Empirical Z3 query census, AST classifier, SMT-LIB2 corpus, and 4-tactic Z3 baseline | Complete (in this folder) |
-| Artifact 2A | Exact `QF_MDO` decision algorithm and soundness proof + factored-product pre-pass spec | Planned |
+| Artifact 2A | Exact `QF_MDO` decision algorithm and soundness proof + factored-product pre-pass spec + executable IR | Complete (in this folder) |
 | Artifact 2B | Lean 4 Riesz refinement proof in `proofs/ShaperulesProofs/` (pure `Init`, no Mathlib) | Planned |
 | Artifact 3 | Standalone `QF_MDO` + factored-product solver prototype and differential verification | Planned |
 | Artifact 4 | Extended `tests/deciding.py` deciding sets for `reshape` and pure product equalities | Planned |
@@ -38,10 +41,10 @@ This research track asks how far we can push exact, complete decision procedures
 
 ## Quickstart
 
-Run the classifier, capture-hook, and benchmark-integrity tests:
+Run the classifier, capture-hook, Artifact 2A specification, and benchmark-integrity tests:
 
 ```sh
-uv run pytest -n 0 -q tests/test_smt_census.py
+uv run pytest -n 0 -q tests/test_smt_census.py tests/test_qf_mdo_spec.py
 ```
 
 Regenerate the full census (28 NumPy test files + 67 stress scenarios + full `.smt2` export + 4-tactic Z3 benchmark) into a temporary directory:
