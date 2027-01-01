@@ -251,7 +251,7 @@ Nothing below has a date.
 
 - `max` and `min` of sizes in the formula algebra;
 - rules for `einsum`, `numpy.linalg`, `numpy.fft` and the array constructors;
-- found rules: an answer decided and not only tested (the sizes that suffice, which [From tested to proven](deciding.md) computes for `broadcast`, `index` and `reduce`), an axis as a parameter of the rule, a run of leading axes, where a function raises as the cases of an `Unknown`, and the element types of a function that is not a ufunc;
+- found rules: an answer decided and not only tested (the sizes that suffice, which [From tested to proven](deciding.md) computes for 33 of the written rules), an axis as a parameter of the rule, a run of leading axes, where a function raises as the cases of an `Unknown`, and the element types of a function that is not a ufunc;
 - layouts: more proofs that two views do not overlap, and that a loop in place is safe or not, loops in place in orders other than C order, the layout of an element-wise result, and reshaping in Fortran order (see [Layouts: design](layouts.md));
 - runs of axes in the rules outside the trial, and the number of elements of a run (see [Runs of axes: design](runs.md));
 - the cases of an `Unknown` in the rules outside the trial, and facts that hold disjunctions, non-divisibility, or inequalities over compound formulas (see [Cases and preconditions](cases-and-requires.md)).

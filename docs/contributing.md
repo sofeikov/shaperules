@@ -34,7 +34,7 @@ SHAPERULES_EXAMPLES=20000 SHAPERULES_RUN_EXAMPLES=5000 uv run pytest
 
 Do a long run after changing a rule or the size algebra.
 
-The tests that decide `broadcast`, `index` and `reduce` (see [From tested to proven](internals/deciding.md)) draw 150 examples per rule, and `SHAPERULES_DECIDED_EXAMPLES` draws more. The report of the pieces the sizes 0 to 3 never enter is
+The tests that decide 33 of the rules (see [From tested to proven](internals/deciding.md)) draw 150 examples each for `broadcast`, `index` and `reduce` and 40 for each of the others, and `SHAPERULES_DECIDED_EXAMPLES` draws more. The report of the pieces the sizes 0 to 3 never enter is
 
 ```sh
 uv run python -m tools.unreached_pieces
@@ -291,7 +291,7 @@ The workflow also runs on pull requests that touch packaging files (`src/**`, `p
 | `tests/test_facts.py`, `tests/test_cases.py` | Facts and the cases of an `Unknown`, held against NumPy. |
 | `tests/test_layout.py`, `tests/test_overlap.py`, `tests/test_in_place.py` | The layout rules, held against NumPy on views of one buffer. |
 | `tests/deciding.py` | Deciding sets: the assignments on which agreeing with NumPy is agreeing everywhere. |
-| `tests/test_deciding.py` | What `broadcast`, `index` and `reduce` compare, and their answers held on their deciding sets. |
+| `tests/test_deciding.py` | What the NumPy call of each of 33 rules compares, and the rules' answers held on their deciding sets. |
 | `tools/unreached_pieces.py` | The report of the pieces the sizes 0 to 3 never enter. |
 | `tests/test_repairs.py` | Every repair made to real arrays and held against NumPy. |
 | `tests/test_dims.py` | Property tests of the size algebra. |
