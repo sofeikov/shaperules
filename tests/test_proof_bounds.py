@@ -136,6 +136,7 @@ def test_proof_files_exist_and_have_no_sorry_or_custom_axioms() -> None:
         PROOFS_DIR / "lakefile.lean",
         PROOFS_DIR / "ShaperulesProofs.lean",
         PROOFS_DIR / "ShaperulesProofs" / "Deciding.lean",
+        PROOFS_DIR / "ShaperulesProofs" / "RieszRefinement.lean",
         PROOFS_DIR / "ShaperulesProofs" / "ViewFactorization.lean",
         PROOFS_DIR / "Main.lean",
         PROOFS_DIR / "CheckAxioms.lean",
