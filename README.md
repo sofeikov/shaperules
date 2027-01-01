@@ -116,7 +116,7 @@ The last call is valid when `n` is 3 or 1 and raises in NumPy otherwise, so noth
 NumPy is not needed to use shaperules. It is used by the tests, where it is the reference every answer is held against.
 
 - **Every shape rule is held to NumPy.** [Hypothesis](https://hypothesis.readthedocs.io/) draws shapes whose sizes are formulas over a few names. The test asks the rule, then makes the real NumPy call for every assignment of the sizes 0 to 3 to those names. A `Known` answer must be NumPy's shape every time, and a `Refused` answer must be an exception of the named class every time.
-- **Three rules are decided, not sampled.** For `broadcast`, `index` with integers and slices, and `reduce`, the test also computes from each question a finite set of assignments on which agreeing with NumPy is proven to mean agreeing at every assignment. See [From tested to proven](https://sofeikov.github.io/shaperules/internals/deciding/).
+- **33 rules are decided, not only sampled.** For `broadcast`, `index` with integers and slices, `reduce`, `matmul`, `concatenate` and 28 more, the test also computes from a question a finite set of assignments on which agreeing with NumPy is proven to mean agreeing at every assignment. A few kinds of question, such as two products that must be equal, are outside the proof and keep the test on small sizes. `reshape` is not among the 33. See [From tested to proven](https://sofeikov.github.io/shaperules/internals/deciding/).
 - **Element types are compared cell by cell.** Promotion is compared with `np.result_type` for every single operand, every pair, every triple of different operands, and every combination of four array types. Every cell of every ufunc table and every reduction is compared with the NumPy call it stands for, and a test generates the tables again on the NumPy under test and fails on any difference.
 - **JAX, torch, MLX and array-api-strict are measured, not assumed.** Of the 61 rules and helpers, 55 answer for JAX, in both of its modes, 53 for torch, 47 for MLX and 44 for array-api-strict. CI holds each of them against the library itself, and a rule a library does not hold answers `Unknown` and says why.
 - **Two ends of NumPy 2.** CI runs the suite on NumPy 2.1, the oldest version modelled, and on the latest, and installs the wheel into an environment with no NumPy to check that it answers there.
@@ -414,6 +414,20 @@ The following are not modelled:
 A run of axes is a trial: `broadcast`, `broadcast_to`, `broadcast_arrays`, `where`, `clip`, `matmul`, `dot`, `inner`, `outer`, `vecdot`, `tensordot`, the reductions, `index` with `...`, the axis movers, `stack` and `concatenate` take runs, and the other rules answer `Unknown` for one. A shape holds at most one run.
 
 A refusal's message is written by shaperules and is not NumPy's message. The list with details is in [Limitations and roadmap](https://sofeikov.github.io/shaperules/internals/limitations/).
+
+## Research: which shape questions can always be settled?
+
+Some shape questions come down to products of sizes: whether a `reshape` fits, whether it copies, which adapter joins two shapes. shaperules puts the hard ones to Z3, and Z3 sometimes gives up. A better solver cannot fix this in general, because no program can settle every question that mixes sums and products of whole numbers (Hilbert's tenth problem). The work in [`experimental/tensor_nia`](https://github.com/sofeikov/shaperules/tree/main/experimental/tensor_nia) asks which of the questions that shapes raise can always be settled, and builds a solver for them.
+
+For example, take sizes of at least 1 where 4 divides `a` and `b`, 4 does not divide `c`, and 8 does not divide `d`. Then `a*b == c*d` is impossible: the left side has at least four factors of 2, and the right side at most three. Z3 has no answer after ten seconds. The solver proves it in about 2 ms.
+
+- **A census.** It sorts the 14,743 different questions that the test suite and 67 stress scenarios put to Z3. 96 of them are committed as benchmarks, including 68 that Z3 did not settle in one second.
+- **A procedure with a proof.** Products compared with products, together with divisibility by constants, can always be settled. 43% of the nonlinear questions in the census are of this kind. The proof is on paper.
+- **A solver.** It settles all 177 hard questions of this kind from the census, with a median of 4.4 ms. Z3 settles 169 of them within one second. When the answer is "possible", it gives sizes that it has checked.
+- **Proofs in Lean.** Lean 4 checks the main theorems behind the decided rules above, and further ones about equal products and `reshape` with `-1`.
+- **A boundary.** Whether two views with symbolic strides overlap cannot be settled in general. That proof is on paper too.
+
+This is research code. shaperules does not use the solver yet, and the package on PyPI does not contain it. The [guide to the folder](https://github.com/sofeikov/shaperules/blob/main/experimental/tensor_nia/README.md) has the proofs, the limits and the commands to try it, and [issue 545](https://github.com/sofeikov/shaperules/issues/545) lists what is open.
 
 ## Where it comes from
 

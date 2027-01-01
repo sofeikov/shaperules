@@ -229,7 +229,7 @@ The rules themselves cover broadcasting, the matrix product and the other produc
 
 ## Why trust it
 
-<div class="sr-stats"><div><b>{sr:rules}</b><span>rules, each standing for NumPy calls and held against them</span></div><div><b>{sr:jax} · {sr:torch} · {sr:mlx}</b><span>of them also answer for JAX, for torch and for MLX, held against each in CI</span></div><div><b>3</b><span>rules decided: agreeing on a finite set of sizes proves agreeing on all</span></div><div><b>{sr:examples}</b><span>examples on this site, every one run by the test suite</span></div><div><b>0.8 µs</b><span>for a broadcast of integer sizes, what <code>np.broadcast_shapes</code> takes</span></div></div>
+<div class="sr-stats"><div><b>{sr:rules}</b><span>rules, each standing for NumPy calls and held against them</span></div><div><b>{sr:jax} · {sr:torch} · {sr:mlx}</b><span>of them also answer for JAX, for torch and for MLX, held against each in CI</span></div><div><b>33</b><span>rules decided: agreeing on a finite set of sizes proves agreeing on all</span></div><div><b>{sr:examples}</b><span>examples on this site, every one run by the test suite</span></div><div><b>0.8 µs</b><span>for a broadcast of integer sizes, what <code>np.broadcast_shapes</code> takes</span></div></div>
 
 No library is needed to use shaperules. Each is the reference in the tests. Every shape rule is run against real NumPy calls for every assignment of small sizes to the names: a `Known` must be NumPy's shape every time, and a `Refused` an exception of the named class every time. Every element-type answer is compared with NumPy for every combination covered. JAX, torch, MLX and array-api-strict take NumPy's place as the reference for their own rules.
 
@@ -239,7 +239,7 @@ No library is needed to use shaperules. Each is the reference in the tests. Ever
 
 ```
 
-[Checked against NumPy](internals/checked-against-numpy.md) describes the tests, [From tested to proven](internals/deciding.md) the three rules that are decided and not sampled, and [Performance](internals/performance.md) what a question costs.
+[Checked against NumPy](internals/checked-against-numpy.md) describes the tests, [From tested to proven](internals/deciding.md) the 33 rules that are decided and not only sampled, and [Performance](internals/performance.md) what a question costs.
 
 ## Who it is for
 

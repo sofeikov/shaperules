@@ -3,7 +3,8 @@
 Implements the formal mathematical objects specified in `experimental/tensor_nia/qf-mdo-spec.md`:
 
 - `LogRational`: Exact ordered Q-vector space `span_Q{log p : p prime}` with big-integer
-  sign testing and integer root bounds (`floor_exp`, `ceil_exp`), using zero floating point.
+  sign testing and integer root bounds (`floor_exp`, `ceil_exp`). No sign or bound depends on floats: a float only
+  picks the start of a root, and exact rounds correct any start.
 - `MonomialTerm`, `MdoComparison`, `MdoDivisibility`, `MdoConjunction`, `lower_to_mdo_ir`:
   Canonical `QF_MDO` intermediate representation, Phase 0 zero/positivity propagation, and
   prime-power divisibility/non-divisibility decomposition.
@@ -84,6 +85,8 @@ _MR_BASES: tuple[int, ...] = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
 # Smallest strong pseudoprime to all 12 prime bases in `_MR_BASES` (Sorenson & Webster 2015, OEIS A014233):
 # 318665857834031151167461 = 399165290221 * 798330580441.
 _MR_DETERMINISTIC_LIMIT: int = 318_665_857_834_031_151_167_461
+# Longest root, in bits, whose Newton iteration starts from a floating-point logarithm.
+_FLOAT_ROOT_BITS: int = 40
 
 
 def _is_prime(n: int) -> bool:
@@ -261,6 +264,63 @@ def _v_p(n: int, prime: int) -> int:
     return k
 
 
+def floor_root(value: int, degree: int) -> int:
+    """Compute the integer part of a root by Newton's method.
+
+    From `x >= 1` one round gives `y = ((degree - 1) * x + value // x**(degree - 1)) // degree`. The mean of
+    `degree - 1` times `x` and once `value / x**(degree - 1)` is at least their geometric mean, the real root. So
+    `y` is at least the integer part `r` of the root. When `x > r`, then `x` is above the real root, the quotient
+    is below `x`, and `y < x`. So from any `x >= r` the rounds decrease, and they stop at `r` and nowhere else.
+
+    The number of rounds stays small only when the start is close. For a degree of 10,000 a start at twice the
+    root would need about 7,000 rounds, each with a power as long as `value`.
+
+    Args:
+        value: Non-negative integer.
+        degree: Positive degree.
+
+    Returns:
+        Largest `r` with `r**degree <= value`.
+    """
+    if value < 2 or degree == 1:
+        return value
+    if degree >= value.bit_length():
+        # 2**degree > value.
+        return 1
+    if degree == 2:
+        return math.isqrt(value)
+    length = value.bit_length() // degree
+    if length <= _FLOAT_ROOT_BITS:
+        # The start may have any error, because one round takes it to `r` or above. The margin of 2**-40 is more than
+        # the rounding errors of the logarithm and the power, so in practice the start is at most 3 above the root.
+        x = int(2 ** (math.log2(value) / degree) * (1 + 2**-40)) + 1
+        x = ((degree - 1) * x + value // x ** (degree - 1)) // degree
+    else:
+        # With `s` the root of the leading digits, (s + 1)**degree > value / 2**(degree * cut), so the start is above
+        # the root. It has a little more than half of the digits right, and one round finds the others.
+        cut = max(1, (length - degree.bit_length()) // 2)
+        x = (floor_root(value >> degree * cut, degree) + 1) << cut
+    while True:
+        y = ((degree - 1) * x + value // x ** (degree - 1)) // degree
+        if y >= x:
+            return x
+        x = y
+
+
+def ceil_root(value: int, degree: int) -> int:
+    """Compute a root rounded up to an integer.
+
+    Args:
+        value: Non-negative integer.
+        degree: Positive degree.
+
+    Returns:
+        Smallest `r >= 0` with `r**degree >= value`.
+    """
+    root = floor_root(value, degree)
+    return root if root**degree == value else root + 1
+
+
 def _iroot_floor(num: int, den: int, root: int) -> int:
     """Return the largest integer `u >= 0` satisfying `u**root * den <= num`.
 
@@ -277,22 +337,8 @@ def _iroot_floor(num: int, den: int, root: int) -> int:
     """
     if num < 0 or den <= 0 or root <= 0:
         raise ValueError(f"Invalid root arguments: num={num}, den={den}, root={root}")
-    target = num // den
-    if target == 0:
-        return 0
-    if root == 1:
-        return target
-    lo = 1
-    hi = 1 << ((target.bit_length() + root - 1) // root)
-    while hi**root <= target:
-        hi <<= 1
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if mid**root <= target:
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
+    # An integer power is at most num / den exactly when it is at most the integer part.
+    return floor_root(num // den, root)
 
 
 def _iroot_ceil(num: int, den: int, root: int) -> int:
@@ -311,22 +357,8 @@ def _iroot_ceil(num: int, den: int, root: int) -> int:
     """
     if num < 0 or den <= 0 or root <= 0:
         raise ValueError(f"Invalid root arguments: num={num}, den={den}, root={root}")
-    if num == 0:
-        return 0
-    target = (num + den - 1) // den
-    if root == 1:
-        return target
-    lo = 1
-    hi = 1 << ((target.bit_length() + root - 1) // root)
-    while hi**root < target:
-        hi <<= 1
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if mid**root >= target:
-            hi = mid
-        else:
-            lo = mid + 1
-    return lo
+    # An integer power is at least num / den exactly when it is at least the quotient rounded up.
+    return ceil_root(-(-num // den), root)
 
 
 def _eval_relop(lhs: int, op: RelOp, rhs: int) -> bool:
@@ -943,11 +975,13 @@ class SignPropagationResult:
         consistent: `False` if sign propagation derived a direct contradiction (`0 == 1`,
             a variable forced both `ZERO` and `POSITIVE`, or `d !| 0`), `True` otherwise.
         ambiguous_vars: Sorted tuple of variables whose sign remained `SignClass.UNKNOWN`.
+        passes: Passes over the literals. A chain of definitions in the wrong order needs one for each.
     """
 
     signs: Mapping[str, SignClass]
     consistent: bool
     ambiguous_vars: tuple[str, ...]
+    passes: int = 1
 
 
 @dataclass(frozen=True)
@@ -1084,8 +1118,10 @@ class MdoConjunction:
             return False
 
         changed = True
+        passes = 0
         while changed and consistent:
             changed = False
+            passes += 1
             for div in self.divisibilities:
                 if div.negated:
                     if div.term.coeff % div.modulus == 0:
@@ -1168,7 +1204,7 @@ class MdoConjunction:
                         changed = True
 
         ambiguous = tuple(sorted(name for name, st in signs.items() if st is SignClass.UNKNOWN))
-        return SignPropagationResult(signs=signs, consistent=consistent, ambiguous_vars=ambiguous)
+        return SignPropagationResult(signs, consistent, ambiguous, passes)
 
 
 @dataclass(frozen=True)

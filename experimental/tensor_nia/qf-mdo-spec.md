@@ -1,6 +1,6 @@
 # Artifact 2A: Formal Specification and Soundness Proof for `QF_MDO` and the Factored-Product Pre-Pass
 
-This document specifies the exact syntax, decision algorithm, soundness and completeness proofs, computable small-model bound, and factored-product pre-pass for deciding `QF_MDO` and `disguised_factored_product` queries emitted by `shaperules._smt`. The executable module [`qf_mdo_ir.py`](qf_mdo_ir.py) (tested in [`tests/test_qf_mdo_spec.py`](../../tests/test_qf_mdo_spec.py)) implements `QF_MDO` AST lowering and normalization, Phase 0 zero/positivity propagation (it lists the variables whose sign stays open and does not split on them), prime-power divisibility decomposition, exact $\Lambda_{\mathbb{Q}}$ arithmetic (`LogRational`), certified polynomial factorization (Rules F1–F3) with Dominance Lemma constraints, and Lemma 3.2 coprime-residue witness rounding. The remaining decision-procedure components—exact $\Lambda_{\mathbb{Q}}$-LP solving and tight-face promotion (Tier 1), prime-exponent `QF_LIA` systems $S_p$ and the pure-Skolem disequality check (Tier 2), Hilbert basis $G$ and minimal base set $H_p$ computation, and the Tier 3 recursive decision loop (Lemma 3.1 and Theorem 3.3)—are proved on paper in this specification and left to the Artifact 3 solver.
+This document specifies the exact syntax, decision algorithm, soundness and completeness proofs, computable small-model bound, and factored-product pre-pass for deciding `QF_MDO` and `disguised_factored_product` queries emitted by `shaperules._smt`. The executable module [`qf_mdo_ir.py`](qf_mdo_ir.py) (tested in [`tests/test_qf_mdo_spec.py`](../../tests/test_qf_mdo_spec.py)) implements `QF_MDO` AST lowering and normalization, Phase 0 zero/positivity propagation (it lists the variables whose sign stays open and does not split on them), prime-power divisibility decomposition, exact $\Lambda_{\mathbb{Q}}$ arithmetic (`LogRational`), certified polynomial factorization (Rules F1–F3) with Dominance Lemma constraints, and Lemma 3.2 coprime-residue witness rounding. The solver of Section 6 ([`qf_mdo_solver.py`](qf_mdo_solver.py) and [`factored_product_solver.py`](factored_product_solver.py)) implements the rest: exact $\Lambda_{\mathbb{Q}}$-LP solving and tight-face promotion (Tier 1), the prime-exponent systems $S_p$ and the pure-Skolem disequality check (Tier 2), the Hilbert basis $G$, the minimal base sets $H_p$ and the search of Tier 3 (Lemma 3.1 and Theorem 3.3), and the factored-product pre-pass. The proofs are on paper and not machine-checked.
 
 ## 1. Exact Grammar and Semantics of `QF_MDO`
 
@@ -19,7 +19,7 @@ Variables $x_1, \dots, x_n$ range over non-negative integers $\mathbb{Z}_{\ge 0}
 
 For example, the `shaperules.layout` constraint `(<= (+ |v:n| (* (- 1) |v:w|)) (- 1))` normalizes to $1 \cdot n < 1 \cdot w$, and `(= (mod (* |v:a| |v:b|) 4) 0)` normalizes to $4 \mid (1 \cdot a b)$.
 
-Because `QF_MDO` literals are closed under negation, any `QF_MDO` formula $\phi$ is equisatisfiable with a finite disjunction of conjunctions of literals (handled via DPLL(T) in Artifact 3). The remainder of this specification decides a **conjunction of `QF_MDO` literals** $\Phi$.
+Because `QF_MDO` literals are closed under negation, any `QF_MDO` formula $\phi$ is equisatisfiable with a finite disjunction of conjunctions of literals (Section 6 describes how the solver avoids writing the disjunction out). The remainder of this specification decides a **conjunction of `QF_MDO` literals** $\Phi$.
 
 **Known results.** Reading multiplication through prime exponents goes back to Skolem (1930) and Mostowski (1952), for multiplication without order. For products and order, Krynicki and Zdanowski (*Theories of arithmetics in finite models*, J. Symbolic Logic 70, 2005, Theorem 5.7) prove that the existential theory of $(\mathbb{N}, \times, \le)$ with no numerals other than 0 and 1 is decidable, with an explicit elementary bound on a solution. `QF_MDO` adds other numerals and divisibility by constants, and the proofs below cover them. We do not claim that this version is new.
 
@@ -210,6 +210,59 @@ Let $\Phi$ be a conjunction of literals. If $\Phi_{\text{abs}}$ is unsatisfiable
 
 *Proof.* Suppose $\sigma: V \to \mathbb{Z}_{\ge 0}$ satisfies $\Phi$. Then $\sigma$ satisfies $\Phi_{\text{LIA}}$, so for every lifted factor $L \in \mathcal{L}$, $\sigma(L) \ge \ell_L \ge 0$. Define the extended assignment $\tilde{\sigma}$ on $V \cup \{f_L : L \in \mathcal{L}\}$ by $\tilde{\sigma}(v) = \sigma(v)$ and $\tilde{\sigma}(f_L) = \sigma(L) \in \mathbb{Z}_{\ge 0}$. Because every factorization rule preserves polynomial identity over $\mathbb{Z}$, each factored atom evaluates identically under $\tilde{\sigma}$ and $\sigma$. Every positive-sum dominance inequality holds because $\sigma(v_j) \ge 0$ (and $\ge 1$ when strictness is asserted), and divisibility holds by linearity of $d \mid \cdot$. Hence $\tilde{\sigma} \models \Phi_{\text{abs}}$, contradicting unsatisfiability of $\Phi_{\text{abs}}$. $\square$
 
+### 4.3 Further Rows and Case Rules of the Solver
+
+[`factored_product_solver.py`](factored_product_solver.py) adds the rows and case rules of this section to the abstraction. Each row holds in every solution of the query once the name of each factor has the value of that factor, and each list of cases is complete. So Theorem 4.1 also covers an abstraction that uses them. A row is stated for the whole query only when its hypotheses come from top-level conjuncts. A fact from a literal inside a disjunction stays in its branch.
+
+**Dominance with a common multiple.** Let $mX = c_0 + \sum_i c_i v_i$ with integers $c_0 \ge 0$, $c_i \ge 1$ and $v_i \ge 0$. Then $mX \ge c_j v_j$ for each $j$, and $mX \ge c_0$. The inequality is strict when the other terms add up to at least 1. For example, $f = a + b$ with $a \ge 2$ gives $f > b$.
+
+*Proof.* The difference is a sum of terms that are not negative. $\square$
+
+**Dominance for a difference.** Let $f = c\,u - \sum_i c_i v_i - c_0$ with $f \ge 0$, $c, c_i \ge 1$, $c_0 \ge 0$ and $v_i \ge 0$. Then $c\,u = f + \sum_i c_i v_i + c_0$, and the dominance rows and the ratio row hold for $c\,u$ with $f$ as one of the terms. For example, $f = q - 1 \ge 1$ gives $q > f$.
+
+*Proof.* Move the negative terms to the other side. Then no term is negative. $\square$
+
+**Upper ratio row.** Let $mX = c_0 + \sum_{i=1}^n c_i v_i$ with $n \ge 1$, $c_0 \ge 0$, $c_i \ge 1$ and $v_i \ge l_i \ge 1$. Then $m \left(\prod_i l_i\right) X \le \left(c_0 + \sum_i c_i l_i\right) \prod_i v_i$. For example, $b \ge 2$ gives $2(1+b) \le 3b$.
+
+*Proof.* Divide $mX$ by $V = \prod_i v_i$. The quotient is $c_0/V + \sum_i c_i / \prod_{j \ne i} v_j$. No term grows when a $v_j$ grows, so the quotient is greatest at $v = l$. Multiply by the positive denominators. $\square$
+
+**Divisibility of a sum.** Let $L = c_0 + \sum_i c_i v_i$ and $d_i \mid v_i$, where $d_i = 1$ is always possible. With $g = \gcd_i(c_i d_i)$, $L \equiv c_0 \pmod g$. The signs of the names do not matter. For example, $4 \mid v$ gives $3v + 2 \equiv 2 \pmod{12}$.
+
+*Proof.* $g$ divides each $c_i v_i$. $\square$
+
+**Residues as prime powers.** Let $t \equiv r \pmod M$ with $0 \le r < M$. Let $p^e$ be the power of a prime $p$ in $M$, and $v = v_p(r)$ with $v_p(0) = \infty$. If $v \ge e$, then $p^e \mid t$. If $v < e$, then $p^v \mid t$ and $p^{v+1} \nmid t$. For example, $t \equiv 2 \pmod{12}$ gives $2 \mid t$, $4 \nmid t$ and $3 \nmid t$. These facts are in general weaker than the congruence.
+
+*Proof.* $p^e \mid t - r$. In the first case $p^e \mid r$, so $p^e \mid t$. In the second case $p^v$ divides $r$ and $t - r$, so it divides $t$. If $p^{v+1}$ divided $t$, it would divide $r$ too. $\square$
+
+**Floor rows.** Let $f = \lfloor t/d \rfloor$ with $d \ge 1$, and let $l \le t \bmod d \le h$ hold in every solution, with $0 \le l \le h \le d-1$. Then $d f + l \le t \le d f + h$. For example, $q = \lfloor m/2 \rfloor$ gives $2q \le m \le 2q + 1$.
+
+*Proof.* $t = d f + (t \bmod d)$ for each integer $t$, also for a negative one. $\square$
+
+**Hidden constant.** For $a \ne 0$ with $a \mid bc$, $a\,uv + b\,u + c\,v + \frac{bc}{a} = \frac{1}{a}(a u + c)(a v + b)$. A literal with the first three terms and another constant is therefore a comparison of the product with a constant. For example, $uv - u - v = 3$ says $(u-1)(v-1) = 4$. In general, let $T + s = \sigma P$ as polynomials, with $\sigma \in \{1, -1\}$ and $P$ a product of factors that are proven not negative. Then $T + k \bowtie 0$ is equivalent to $\sigma P \bowtie s - k$ for each relation $\bowtie$.
+
+*Proof.* Substitute $T = \sigma P - s$. The factorization is checked as an identity of polynomials, so each choice of $s$ is sound. $\square$
+
+**Product against a constant.** Let $g = \prod_i x_i^{e_i}$ with $x_i \ge 0$, and let $P$ have integer values.
+
+1. If $gP = c$ with $c \ne 0$, then $x_i \ge 1$ for all $i$, $P$ has the sign of $c$, and $g\,|P| = |c|$.
+2. If $gP \ge c$ with $c \ge 1$, then $x_i \ge 1$ for all $i$ and $P \ge 1$. For $gP \le -c$ the same holds with $-P$.
+
+For example, $n^2 = nq - 1$ with $n \ge 0$ says $n(q - n) = 1$, so $n = 1$ and $q = 2$.
+
+*Proof.* The product is not 0, so no factor is 0. Hence $x_i \ge 1$ and $g \ge 1$, and $P$ has the sign of $gP$. $\square$
+
+**Divisor cases.** If $\prod_i x_i^{e_i}\,P = c \ne 0$, then $x_1^{e_1} \mid c$, then $x_2^{e_2} \mid c / x_1^{e_1}$, and so on. The names may be negative here, so each root is taken with both signs. The list of cases is finite and complete. When it is longer than a fixed limit, the rule is not applied.
+
+**Linear cofactor.** Let $Y(ax + b) = R(x)$ with $a \ne 0$, $n = \deg R$ and $r = a^n R(-b/a)$. If $r \ne 0$, then $ax + b$ divides $r$, which leaves finitely many $x$. For example, $y(x + 1) = x^2 + 4$ gives $x + 1 \mid 5$.
+
+*Proof.* Division with remainder gives $a^n R(x) = (ax + b) Q(x) + r$ with an integer polynomial $Q$, so $(ax + b)(a^n Y - Q(x)) = r$. $\square$
+
+**Difference of quadratics.** Let $a u^2 + b u - a v^2 - c v + d = 0$ with $a \ne 0$, and let $r = b^2 - c^2 - 4ad$. With $S = 2a(u - v) + b - c$ and $T = 2a(u + v) + b + c$, $ST = r$. If $r \ne 0$, then $S \mid r$, and $4au = S + T - 2b$ and $4av = T - S - 2c$ give finitely many pairs $(u, v)$. For example, $u^2 - v^2 = 3$ leaves $u = \pm 2$, $v = \pm 1$.
+
+*Proof.* Multiply by $4a$ and complete both squares: $(2au + b)^2 - (2av + c)^2 = r$. $\square$
+
+**Replacement of names.** Let $v = t$ be a conjunct of the query and $t$ a term without $v$. Then $v = t \land F(v)$ has the same solutions as $v = t \land F(t)$. So $v$ leaves the query, and its value is computed from $t$. If $v \bmod d = r$ is a conjunct, then $v = d \lfloor v/d \rfloor + r$, and this term may replace $v$ in the other literals while the conjunct stays. The search with replaced names can lose a fact that the original names show, so a query that stays open is solved once more without replacements.
+
 ## 5. Worked Traces on Real Artifact 1 `.smt2` Queries
 
 1. **26-equation multiplicative Fibonacci chain ([`01_qf_mdo_b44d688757.smt2`](benchmarks/queries/z3_timeouts/01_qf_mdo_b44d688757.smt2), all 4 Z3 tactics fail):**
@@ -229,10 +282,61 @@ Let $\Phi$ be a conjunction of literals. If $\Phi_{\text{abs}}$ is unsatisfiable
    - On `01_mixed_poly_single_nl_c0a016f57a`: Rules F1 + F2 factor $B C + B C q_H q_W - B C q_H - B C q_W < 1$ to $B C (q_H - 1)(q_W - 1) < 1$. From $H, W \ge 4$, `QF_LIA` proves $q_H - 1 \ge 1, q_W - 1 \ge 1$, so lifting $f_H, f_W \ge 1$ alongside $B, C \ge 2$ yields $B C f_H f_W \ge 4 > 1$ in Tier 1 $\implies$ **`UNSAT`**.
    - On `22_mixed_poly_single_nl_6aab37de24`: Rules F1 + F3 factor $b m^2 + b m - b n^2 - b n = 0$ to $b (m - n)(m + n + 1) = 0$. Zero-product cancellation checks $b \ge 1$, $m \neq n$, and $m + n + 1 \ge 1$ $\implies$ **`UNSAT`**.
 
-## 6. Handoff Contract to Artifact 3
+## 6. The Artifact 3 Solver
 
-Artifact 3 implements the prototype solver directly against the IR and verifier types in [`qf_mdo_ir.py`](qf_mdo_ir.py):
+[`qf_mdo_solver.py`](qf_mdo_solver.py) and [`factored_product_solver.py`](factored_product_solver.py) implement this specification as a standalone program. `src/shaperules` does not use it.
 
-- **Input:** Any Z3 assertion list accepted by `lower_to_mdo_ir` (pure conjunctive `QF_MDO`, which enforces that every variable carries an explicit non-negative lower bound $\ge 0$) or polynomials factored via `factor_polynomial` and lifted with `dominance_constraints_for_factor` (factored-product pre-pass over mixed nonlinear polynomials).
-- **Required verification invariants:** Every `SAT` witness returned by Artifact 3 must pass exact Python/Z3 substitution verification on the original assertions; every `UNSAT` verdict must match stock Z3 (`z3_default`/`z3_qfnia`) with zero soundness conflicts across all 761 benchmarked Artifact 1 queries and Hypothesis property tests.
-- **Target acceptance criteria:** Resolve 100% of the 177 hard `QF_MDO` queries (including all 8 `QF_MDO` queries where Z3 5.5.0 timed out) and measure exact resolution rates and latency gains across the 170 hard `disguised_factored_product` queries.
+### 6.1 What it accepts and answers
+
+`solve_qf_mdo` takes a list of Z3 assertions with any Boolean structure over the atoms of Section 1. Definitions `p:k == product` are inlined. The answer is one of three:
+
+- **`sat`**, always with a model. The model is checked on the original assertions with exact integers before it is returned.
+- **`unsat`**, a proof by the case splits and refutations of Sections 2 and 3. It needs a non-negative lower bound for each name that a refutation uses, because the class is over $\mathbb{Z}_{\ge 0}$.
+- **`unknown`**, when the query is outside the fragment or a limit is reached. The answer says which.
+
+For example, `a*b == c*d`, `4 | a`, `4 | b`, `4 ∤ c`, `8 ∤ d`, `c >= 1`, `d >= 1` is `unsat` in Tier 2, and `x*y == 6`, `x != 1`, `x != 6` is `sat` with $x = 3, y = 2$.
+
+### 6.2 How it differs from Sections 2 and 4
+
+- **Boolean structure.** The atoms that hold in every solution are solved first. A propositional solver (Z3) then proposes sets of literals, the conjunction procedure solves each set, and a refuted set is reduced to a smaller conflict and excluded. This replaces the disjunctive normal form, which can be exponentially long.
+- **Simplification.** Before Tier 1, equalities substitute names, and bounds of integer monomials are rounded with integer roots. For example, `x*x <= 5` and `x*x >= 5` become `x <= 2` and `x >= 3`.
+- **Tight rows.** Tier 1 finds a point strictly inside every order row, or a Farkas certificate. The certificate refutes the system or names the rows that hold with equality in every solution.
+- **Side conditions.** Disequalities and non-divisibilities by composite moduli are not split at the start. The search looks for a model that satisfies them, and splits only a condition that it can neither satisfy nor refute.
+- **Small shifts.** Before the shift $K$ of Lemma 3.2 the search tries much smaller ones and checks each candidate exactly, because the $K$ of the lemma can have millions of bits.
+- **Rows for integers.** A linear program over logarithms does not see that the names are integers. Three kinds of rows add such facts. (1) If $p^{b_p} \mid t$ for several primes $p$ and $t \ge 1$, then $t \ge \prod_p p^{b_p}$, because the product of these powers divides $t$. (2) If $l < r \le U$ for positive integers $l$ and $r$, then $l/r \le 1 - 1/r \le (U-1)/U$, so $U l \le (U-1) r$. (3) Bounds of names go through the order rows and are rounded to integers, where $l < r$ says $l + 1 \le r$. For example, $a < b$ and $b \le 50$ give $50a \le 49b$.
+- **Factored pre-pass.** It adds the rows and case rules of Section 4.3. When the model of the abstraction does not satisfy the query, the values of the names inside factors are fixed and the rest is solved again. After eight models the query goes to the fallback, or stays open.
+
+### 6.3 Limits
+
+The limits of `MdoLimits` count steps and bits and never time, so an answer does not depend on the machine. Work on long integers and on large systems counts by its size, so that one step stands for up to about 40 microseconds. This does not bound the time exactly. In our runs, queries that use up the default million steps end within about 25 seconds. The procedure is complete on paper, and the program is complete up to these limits:
+
+- A constant with two prime factors above about $2^{38}$ is not factored, and the query stays open.
+- Exponents above 16 in one power, products above the degree 4,096, and numerals above 4,000 digits are not read.
+- Some small queries use up the steps. For example, `720720 | x0*x1*x2*x3` with `720720 < x0*x1*x2*x3 < 2*720720` ends as `unknown` after some seconds, where a short argument refutes it.
+- Residues other than zero (`x % 4 == 1`, `x % 4 > 0`), Boolean variables, integer if-then-else and symbolic moduli are outside the fragment.
+- Each name needs a non-negative lower bound that an assertion states directly.
+- `unsat` trusts Z3 for two kinds of questions: that a linear integer system has no solution (exponent systems, and the linear bounds of the pre-pass), and that the propositional formula has no further assignment. The rest is computed in Python with exact integers.
+- The proofs are on paper. The rows of the pre-pass leave some queries open: it is sound and not complete.
+
+### 6.4 Measurements
+
+The table compares the solver with stock `z3_default` (one second per query) on the hard queries of the census ([census-report.md](census-report.md)). The solver runs without the Z3 fallback. The texts of 6 of the 170 hard factored-product queries are not committed, and new runs of the tests did not produce them again, so they are not measured.
+
+| Queries | Solver | Number | `sat` | `unsat` | Open | Median ms | p95 ms | Max ms | Total s |
+|---|---|---|---|---|---|---|---|---|---|
+| Hard `QF_MDO` | `solve_qf_mdo` | 177 | 104 | 73 | 0 | 4.4 | 7.8 | 18.1 | 0.81 |
+| Hard `QF_MDO` | stock Z3 | 177 | 100 | 69 | 8 | 10.9 | 332.1 | 1,044.3 | 11.82 |
+| Hard factored product | `solve_factored` | 164 | 116 | 43 | 5 | 17.4 | 44.5 | 492.9 | 5.38 |
+| Hard factored product | stock Z3 | 164 | 112 | 38 | 14 | 19.4 | 1,008.0 | 1,013.7 | 20.65 |
+
+- No answer contradicts stock Z3.
+- Of the 8 hard `QF_MDO` queries that stock Z3 leaves open, the solver settles all 8. Of the 14 factored-product queries that it leaves open, the pre-pass settles 11. The pre-pass leaves 2 open that stock Z3 settles.
+- One test contributes most of the factored-product queries ([census-report.md](census-report.md)), so this rate says little about other programs. On 1,387 factored-product queries of every difficulty, captured in new runs of the tests, the pre-pass settles 1,312 (94.6%) and stock Z3 1,353 (97.5%). On the 4,439 captured `QF_MDO` queries the solver settles all of them, and stock Z3 4,400.
+
+So the gain for `QF_MDO` is completeness, a checked model, and a short time that does not vary much. It is not a large number of new answers, because stock Z3 with one second settles most of these queries too.
+
+The command below makes the table for the committed queries. With the full corpus ([benchmarks/README.md](benchmarks/README.md)) in a directory, give it that directory.
+
+```sh
+uv run python -m experimental.tensor_nia.solver_benchmark experimental/tensor_nia/benchmarks/queries
+```
