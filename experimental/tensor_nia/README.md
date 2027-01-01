@@ -1,0 +1,51 @@
+# Tensor-shape nonlinear integer arithmetic (`experimental/tensor_nia`)
+
+This folder holds the problem statement, mathematical boundaries, empirical query census, reproducible capture/benchmark tooling, and curated SMT-LIB2 benchmark suite for deciding nonlinear integer constraints in `shaperules`.
+
+## What we are trying to achieve
+
+`shaperules` discharges symbolic shape and layout constraints through Z3 in `src/shaperules/_smt.py`. Once dimensions are multiplied (as in `reshape`, `layout.reshape`, `c_contiguous`, `synthesize_adapter`, `requires(..., no_copy=True)`, and symbolic-stride `layout.overlap`/`in_place`), queries leave decidable linear arithmetic (`QF_LIA`) and enter quantifier-free nonlinear integer arithmetic (`QF_NIA`), where Z3 can return `unknown` or hit latency spikes.
+
+This research track asks how far we can push exact, complete decision procedures and machine-checked finite-assignment proofs for the structured nonlinear fragments that tensor-shape operations actually generate:
+
+- Formalize the exact decidability frontier of tensor-shape arithmetic (separating provably decidable multiplicative and stratified fragments from Hilbert's 10th Problem).
+- Eliminate false `unknown`s and solver slowdowns in `requires`, `layout`, `synthesize_adapter`, `repair_graph`, `Facts`, and `dims` without hurting fast-path latency or soundness.
+- Extend `shaperules`'s machine-checked Lean 4 "From Tested to Proven" proofs (`proofs/ShaperulesProofs/Deciding.lean`) to `reshape` and pure multiplicative product equalities.
+- Evaluate whether a dedicated decision tactic and SMT-LIB2 benchmark corpus are strong enough to contribute upstream to Z3.
+
+## Reading guide
+
+- [problem-statement.md](problem-statement.md): Full problem statement, Hilbert's 10th undecidability proof for Presburger + products, why naive bit-blasting fails on multiplicative chains, exact theorem statements for `QF_MDO`, stratified coupling, and Lean 4 Riesz refinement, plus the 5-artifact roadmap.
+- [census-report.md](census-report.md): Complete Artifact 1 empirical report over 18,365 Z3 calls (14,743 unique queries; 7,097 nonlinear) harvested from 1,920 NumPy tests and 67 stress scenarios, including organic vs. synthetic splits, caller-module breakdown, edge-case catalog, 4-tactic Z3 baseline results, and five concrete `.smt2` case studies.
+- [benchmarks/README.md](benchmarks/README.md): Guide to the committed `.smt2` benchmark showcase (96 high-signal queries, including all 68 Z3 5.5.0 timeouts) and full machine-readable `benchmarks/summary.json`.
+
+## Code and tests
+
+- [smt_classifier.py](smt_classifier.py): Z3 AST syntactic fragment classifier (`QF_LIA`, `QF_MDO`, `Stratified_LIA_MDO`, `Layout_Bilinear`, `Mixed_Poly_Single_NL`, `Cyclic_NIA`), orthogonal feature tagger (`disguised_factored_product`, `strict_offset_pm1`, `finite_domain_nl`, `has_power_gt1`, `nonlinear_in_floor`, `nonlinear_in_mod`), and canonical SMT-LIB2 serializer.
+- [smt_census.py](smt_census.py): Non-invasive runtime capture hook over `shaperules._smt` (zero changes to `src/shaperules/`), pytest plugin, 67-scenario nonlinear stress suite, `.smt2` corpus exporter, and kill-safe 4-tactic Z3 benchmarker.
+- [../../tests/test_smt_census.py](../../tests/test_smt_census.py): Unit tests for the AST classifier, capture hook, `.smt2` parseability, and Markdown formatting.
+
+## Artifact status
+
+| Artifact | Scope | Status |
+|---|---|---|
+| Artifact 1 | Empirical Z3 query census, AST classifier, SMT-LIB2 corpus, and 4-tactic Z3 baseline | Complete (in this folder) |
+| Artifact 2A | Exact `QF_MDO` decision algorithm and soundness proof + factored-product pre-pass spec | Planned |
+| Artifact 2B | Lean 4 Riesz refinement proof in `proofs/ShaperulesProofs/` (pure `Init`, no Mathlib) | Planned |
+| Artifact 3 | Standalone `QF_MDO` + factored-product solver prototype and differential verification | Planned |
+| Artifact 4 | Extended `tests/deciding.py` deciding sets for `reshape` and pure product equalities | Planned |
+| Artifact 5 | Upstream Z3 tactic RFC and SMT-LIB2 benchmark evaluation | Gated on Artifact 3 |
+
+## Quickstart
+
+Run the classifier, capture-hook, and benchmark-integrity tests:
+
+```sh
+uv run pytest -n 0 -q tests/test_smt_census.py
+```
+
+Regenerate the full census (28 NumPy test files + 67 stress scenarios + full `.smt2` export + 4-tactic Z3 benchmark) into a temporary directory:
+
+```sh
+uv run python -m experimental.tensor_nia.smt_census all --out /tmp/smt_census_out --timeout-ms 1000 --slow-ms 50.0
+```
